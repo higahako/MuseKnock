@@ -20,7 +20,7 @@ test('local setup prepares independent access tokens and preserves existing valu
       ],
       { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
     )
-  const vars = join(cwd, '.dev.vars')
+  const vars = join(cwd, '.env')
   const output = run()
   const contents = await readFile(vars, 'utf8')
   const config = parseEnv(contents)
@@ -63,17 +63,23 @@ test('local setup prepares independent access tokens and preserves existing valu
   assert.match(parseEnv(await readFile(vars, 'utf8')).CREDENTIAL_ENCRYPTION_KEY!, /^[a-f0-9]{64}$/)
 })
 
-test('the deploy button and all quick starts agree on the three deployment secrets', async () => {
-  const initial = ['MCP_ADMIN_TOKEN', 'CREDENTIAL_ENCRYPTION_KEY', 'MUSE_SDK_TOKEN'].sort()
+test('the env template, package scripts and all quick starts agree on the required values', async () => {
+  const initial = ['MCP_ADMIN_TOKEN', 'CREDENTIAL_ENCRYPTION_KEY', 'MUSE_SDK_TOKEN']
   const root = new URL('../', import.meta.url)
-  const template = parseEnv(await readFile(new URL('.dev.vars.example', root), 'utf8'))
-  assert.deepEqual(Object.keys(template).sort(), initial)
+  const template = parseEnv(await readFile(new URL('.env.example', root), 'utf8'))
+  for (const name of initial) assert.ok(name in template, name)
+  assert.ok('MUSE_ACCOUNTS' in template || (await readFile(new URL('.env.example', root), 'utf8')).includes('MUSE_ACCOUNTS'))
   const pkg = JSON.parse(await readFile(new URL('package.json', root), 'utf8'))
-  assert.deepEqual(Object.keys(pkg.cloudflare.bindings).sort(), initial)
+  assert.equal(pkg.cloudflare, undefined)
+  assert.equal(pkg.scripts.deploy, undefined)
+  assert.match(pkg.scripts.build, /tsconfig\.build\.json/)
+  assert.match(pkg.scripts.start, /--env-file=\.env/)
+  assert.match(pkg.scripts.start, /dist\/node-server\.js/)
   for (const name of ['README.md', 'README.ja.md', 'README.zh-CN.md']) {
     const readme = await readFile(new URL(name, root), 'utf8')
     const quickStart = readme.split('\n## ')[1]
-    const rows = [...quickStart.matchAll(/^\| `([A-Z_]+)` \|[^\n|]+\|[^\n|]+\|$/gm)]
-    assert.deepEqual(rows.map(row => row[1]).sort(), initial, name)
+    const rows = [...quickStart.matchAll(/^\| `([A-Z_]+)` \|/gm)].map(row => row[1])
+    assert.deepEqual(rows.sort(), [...initial].sort(), name)
+    assert.ok(!readme.includes('workers.dev'), name)
   }
 })

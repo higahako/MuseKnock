@@ -4,7 +4,7 @@ import { Writable } from 'node:stream'
 import { parseArgs, promisify } from 'node:util'
 import { z } from 'zod'
 import { museDeviceSchema } from '../src/muse-device.ts'
-import { beginPairing, uploadPairing } from './worker-pairing.ts'
+import { beginPairing, uploadPairing } from './instance-pairing.ts'
 import { pairMac } from './mac-pairing.ts'
 import { startPairingPage } from './pair-browser.ts'
 
@@ -53,18 +53,18 @@ async function pair() {
   }
 
   try {
-    const worker = new URL(await prompt('Your deployed MuseKnock Worker URL: '))
-    if (worker.protocol !== 'https:' || worker.username || worker.password || worker.pathname !== '/' || worker.search || worker.hash)
-      throw new Error('Enter the HTTPS origin of your own Worker.')
-    const admin = await prompt('MCP_ADMIN_TOKEN for ' + worker.host + ': ', true)
-    const connection = { worker, admin, signal: cancelled.signal }
+    const instance = new URL(await prompt('Your MuseKnock instance URL: '))
+    if (instance.protocol !== 'https:' || instance.username || instance.password || instance.pathname !== '/' || instance.search || instance.hash)
+      throw new Error('Enter the HTTPS origin of your own instance.')
+    const admin = await prompt('MCP_ADMIN_TOKEN for ' + instance.host + ': ', true)
+    const connection = { instance, admin, signal: cancelled.signal }
     const pairing = await beginPairing(connection, replace)
     if (pairing.state === 'configured') {
       if (pairing.verification === 'rejected')
         throw new Error('Muse rejected the saved credentials. Correct the dashboard secrets or run npm run pair -- --replace for a stored pairing.')
       console.log(pairing.verification === 'verified'
-        ? 'The Worker has previously refreshed this pairing. Continue with side chat registration in Muse.'
-        : 'The Worker has saved credentials. Register an existing side chat in Muse to verify them.')
+        ? 'The instance has previously refreshed this pairing. Continue with side chat registration in Muse.'
+        : 'The instance has saved credentials. Register an existing side chat in Muse to verify them.')
       return
     }
 
@@ -72,7 +72,7 @@ async function pair() {
     if (!museDeviceSchema.shape.sdkToken.safeParse(sdkToken).success) throw new Error('Invalid SDK token format.')
     await pairMac({ nodeId: pairing.nodeId, sdkToken, direct }, (device, lifetime) =>
       uploadPairing(connection, device, pairing.replaces, lifetime), cancelled.signal)
-    console.log('Pairing saved in your Worker. Register your existing side chat through the Muse MCP connector.')
+    console.log('Pairing saved in your instance. Register your existing side chat through the Muse MCP connector.')
   } finally {
     terminal.close()
   }

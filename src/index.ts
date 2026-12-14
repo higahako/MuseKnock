@@ -17,16 +17,17 @@ import { telegram } from './providers/telegram.ts'
 import { twilio } from './providers/twilio.ts'
 import { wecom } from './providers/wecom.ts'
 import { x } from './providers/x.ts'
-import { customWebhook, inbox, type WorkerEnv } from './webhook.ts'
+import { customWebhook, inbox, type AppEnv } from './webhook.ts'
 
 export { Inbox } from './inbox.ts'
+export { app }
 
-const app = new Hono<WorkerEnv>()
+const app = new Hono<AppEnv>()
 
 const matches = (token: string, secret: string | undefined) =>
   secret ? timingSafeEqual(token, secret) : false
 
-const checkTokenRoles: MiddlewareHandler<WorkerEnv> = async (c, next) => {
+const checkTokenRoles: MiddlewareHandler<AppEnv> = async (c, next) => {
   if (!distinctBearerTokens(c.env)) {
     return c.text('Use distinct tokens for Telegram, the custom webhook and each MCP role.', 503)
   }
@@ -46,26 +47,27 @@ app.post(
   '/v1/hooks/custom',
   bodyLimit({ maxSize: 32 * 1024 }),
   checkTokenRoles,
-  bearerAuth<WorkerEnv>({ verifyToken: (token, c) => matches(token, c.env.HOOK_TOKEN) }),
+  bearerAuth<AppEnv>({ verifyToken: (token, c) => matches(token, c.env.HOOK_TOKEN) }),
   customWebhook,
 )
 
 const pairingInput = museDeviceSchema.omit({ access: true }).extend({
   replaces: z.string().regex(/^[0-9a-f]{64}$/).optional(),
+  account: z.string().regex(/^[a-z][a-z0-9_-]{0,31}$/).optional(),
 }).strict()
-const adminAuth = bearerAuth<WorkerEnv>({ verifyToken: (token, c) => matches(token, c.env.MCP_ADMIN_TOKEN) })
-const setup = new Hono<WorkerEnv>()
+const adminAuth = bearerAuth<AppEnv>({ verifyToken: (token, c) => matches(token, c.env.MCP_ADMIN_TOKEN) })
+const setup = new Hono<AppEnv>()
 setup.use('*', checkTokenRoles, adminAuth)
 setup.post('/', bodyLimit({ maxSize: 32 * 1024 }), async (c) => {
   const data = pairingInput.safeParse(await c.req.json().catch(() => null))
   if (!data.success) return c.text('Invalid pairing.', 400)
-  const { replaces, ...device } = data.data
-  const result = await inbox(c.env).importPairing(device, replaces)
+  const { replaces, account, ...device } = data.data
+  const result = await inbox(c.env).importPairing(device, replaces, account)
   if (result === 'rejected') return c.text('Muse rejected the device credentials. Authorize again.', 422)
   if (result === 'upstream_unavailable') return c.text('Muse credential verification is unavailable. Retry.', 503)
-  if (result === 'wrong_node') return c.text('Use the node ID provided by this Worker.', 409)
-  if (result === 'already_paired') return c.text('This Worker already has a pairing.', 409)
-  if (result === 'unavailable') return c.text('Credential storage unavailable. Retry and check the Worker encryption key if the problem persists.', 503)
+  if (result === 'wrong_node') return c.text('Use the node ID provided by this instance.', 409)
+  if (result === 'already_paired') return c.text('This instance already has a pairing for that account.', 409)
+  if (result === 'unavailable') return c.text('Credential storage unavailable. Retry and check the instance encryption key if the problem persists.', 503)
   return c.body(null, 204)
 })
 app.route('/v1/setup/pairing', setup)
@@ -76,12 +78,12 @@ app.post('/v1/setup/reset', checkTokenRoles, adminAuth, async c => {
   if (c.req.header('Origin') && c.req.header('Origin') !== new URL(c.req.url).origin)
     return c.text('Forbidden origin', 403)
   const result = await inbox(c.env).resetSetup()
-  if (result === 'managed_by_secrets') return c.text('Remove MUSE_NODE_ID and MUSE_REFRESH_TOKEN secrets before resetting.', 409)
+  if (result === 'managed_by_secrets') return c.text('Remove MUSE_NODE_ID and MUSE_REFRESH_TOKEN from .env and restart before resetting.', 409)
   if (result === 'unavailable') return c.text('Credential storage unavailable.', 503)
   return c.body(null, 204)
 })
 
-const browser = new Hono<WorkerEnv>()
+const browser = new Hono<AppEnv>()
 browser.use('*', async (c, next) => {
   for (const [name, value] of Object.entries(browserSetupHeaders)) c.header(name, value)
   if (c.req.method === 'POST' && c.req.header('Origin') !== new URL(c.req.url).origin)
@@ -128,7 +130,7 @@ browser.post('/', bodyLimit({ maxSize: 4 * 1024 }), async c => {
 })
 app.route('/v1/setup/browser', browser)
 
-const settings = new Hono<WorkerEnv>()
+const settings = new Hono<AppEnv>()
 settings.use('*', async (c, next) => {
   for (const [name, value] of Object.entries(settingsHeaders)) c.header(name, value)
   if (c.req.method === 'POST') {
@@ -214,7 +216,7 @@ settings.post('/', bodyLimit({ maxSize: 4 * 1024 }), async c => {
 })
 app.route('/v1/setup/settings', settings)
 
-type McpEnv = WorkerEnv & { Variables: { role: McpRole } }
+type McpEnv = AppEnv & { Variables: { role: McpRole } }
 const mcp = new Hono<McpEnv>()
 mcp.use('*', checkTokenRoles)
 mcp.use(
@@ -232,10 +234,3 @@ mcp.use(
 mcp.all('/', (c) => handleMcp(c.req.raw, inbox(c.env), c.get('role')))
 app.route('/mcp', mcp)
 
-export default {
-  fetch: app.fetch,
-  async scheduled(_controller: ScheduledController, env: WorkerEnv['Bindings']) {
-    // Waking the inbox also resumes a held backlog after a configuration-only deployment.
-    await inbox(env).pollSources()
-  },
-} satisfies ExportedHandler<WorkerEnv['Bindings']>

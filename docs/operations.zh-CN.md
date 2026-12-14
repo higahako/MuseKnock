@@ -2,89 +2,102 @@
 
 [English](operations.md) · [日本語](operations.ja.md) · **简体中文**
 
+MuseKnock 作为单个 Node.js 进程运行在你控制的设备上。配置位于 `.env`（用 `node --env-file=.env` 加载，权限 `600`），重启后生效。状态——通知队列、配对、加密凭据、轮询检查点——位于一个 SQLite 文件（默认 `./museknock.db`，可用 `MUSEKNOCK_DB` 修改）。服务器默认监听 `127.0.0.1:8787`（`HOST` / `PORT`）；除非你在前面放自己的隧道或反向代理，否则没有公开入口。包括多账号在内的首次设置见[快速开始](../README.zh-CN.md#快速开始)。
+
+## 日常运行
+
+- 启动：更新代码后先运行一次 `npm run build`，然后 `npm start`。开发时不想构建可用 `npm run dev` 直接运行 TypeScript 源码。
+- 用设备的服务管理器（systemd、launchd、Termux services 等）常驻运行；编辑 `.env` 或更新代码后重启。进程运行期间，轮询（Discord/Bluesky）每五分钟一次，投递 watchdog 每分钟一次；设备休眠或进程停止时通知在队列中等待，轮询从检查点恢复。
+- 把 `.env`（尤其是 `CREDENTIAL_ENCRYPTION_KEY`）备份到密码管理器，把 SQLite 文件纳入常规设备备份。没有加密密钥时数据库本身无用；只有密钥也无法恢复已排队通知。
+- 日志输出到 stdout/stderr，包含设置失败的阶段名和状态码，绝不包含秘密值。
+
 ## 首次授权设备
 
-首次设置时，请在目标侧边对话中让 Muse 使用 Cloudflare 连接器完成准备工作。[请求示例和浏览器授权步骤](../README.zh-CN.md#快速开始)
+首次设置请使用目标侧边对话中的浏览器设置链接。[快速开始](../README.zh-CN.md#快速开始) 当 Muse 发送一次性验证码时优先使用验证码；密码输入是备选。为附加账号索取链接时，把其标签作为 `account` 传入。
 
-**如果浏览器授权失败**，请通过蓝牙授权已部署的 Worker。
+**如果浏览器授权失败**，通过 Bluetooth 授权实例。
 
-1. 在支持蓝牙的 Mac 上安装 Node.js 22.12 或更高版本和 uv。在仓库目录依次运行 `npm ci` 和 `npm run pair`，输入目标 Worker 的网址、它的 `MCP_ADMIN_TOKEN` 和 Gadget SDK 令牌。也可以打开 `Pair MuseKnock.command` 使用浏览器表单。
-2. 在 iPhone 的「设置 → 通用 → 关于本机」中找到蓝牙地址，并输入 Mac 上的对话框。随后在 iPhone 的 Muse 中启用 **Settings → Devices → Allow community devices**，点 **＋**，选择 Mac 上显示的 `MuseGadget…`。
-3. 从自己的 iPhone 发起连接后，在 Mac 上点 **Allow**，并在 Muse 的社区设备确认界面继续配对。
-4. Mac 提示配对信息已保存到 Worker 后，请 Muse 生成设置链接，注册目标侧边对话并确认收到测试通知。
+1. 在支持 Bluetooth、装有 Node.js 22.12 或更高版本和 uv 的 Mac 上，在仓库中运行 `npm ci` 然后 `npm run pair`。输入实例的公开 HTTPS 地址、其 `MCP_ADMIN_TOKEN` 和你的 Gadget SDK 令牌。也可以打开 `Pair MuseKnock.command` 使用浏览器表单。Mac 必须能通过该地址访问实例，因此需要你的隧道或代理。
+2. 在 Mac 对话框中输入 iPhone **Settings → General → About** 中的 Bluetooth 地址。在 iPhone 的 Muse 中启用 **Settings → Devices → Allow community devices**，点 **+** 并选择 Mac 上显示的 `MuseGadget…` 名称。
+3. 在 iPhone 上开始连接后，在 Mac 上选择 **Allow**，并继续完成 Muse 中的社区设备提示。
+4. Mac 确认实例已保存配对后，请 Muse 生成设置链接，注册目标侧边对话，并验证测试通知。
 
-Mac 将连接与指定 iPhone 的蓝牙配对记录匹配后，才会显示批准提示。如果 macOS 无法匹配记录，或需使用原有的一次性验证码流程，请运行 `npm run pair -- --no-direct`，或在浏览器表单中取消勾选 **Pair directly in Muse and approve on this Mac**。按 Mac 上的提示，使用 nRF Connect 等蓝牙工具写入验证码，再返回 Muse。
+Mac 在把连接与所选 iPhone 的 Bluetooth 绑定匹配后会请求批准。如果 macOS 无法解析绑定，或想使用原始的一次性验证码流程，运行 `npm run pair -- --no-direct`，或在浏览器表单中取消勾选 **Pair directly in Muse and approve on this Mac**。按 Mac 提示用 nRF Connect 等 BLE 读取工具写入验证码，然后回到 Muse。
 
-如果已有供此 Worker 使用的有效配对，可在 Cloudflare 的 **Settings → Variables and Secrets** 中将同一配对的 `MUSE_NODE_ID`、`MUSE_SDK_TOKEN` 和 `MUSE_REFRESH_TOKEN` 一起设为密钥并部署。通过管理 MCP 调用 `begin_muse_pairing`，返回 `configured` 后即可注册侧边对话。
+如果主账号已有有效配对，可以从 `.env` 引导：把匹配的 `MUSE_NODE_ID`、`MUSE_SDK_TOKEN` 和 `MUSE_REFRESH_TOKEN` 一起设置并重启。通过管理连接器调用 `begin_muse_pairing`；返回 `configured` 后继续注册侧边对话。附加账号不能用此方式引导；请在浏览器中授权。
 
-命令通过 `begin_muse_pairing` 获取节点 ID，然后将节点 ID、SDK 令牌和设备刷新令牌发送给 Worker。Worker 使用 `CREDENTIAL_ENCRYPTION_KEY` 加密保存这些凭据。授权后，请 Muse 生成设置链接，再通过浏览器注册已有的侧边对话。
+配对命令从 `begin_muse_pairing` 获取节点 ID，并把节点 ID、SDK 令牌和设备刷新令牌发送给实例。实例用 `CREDENTIAL_ENCRYPTION_KEY` 加密它们。授权后请 Muse 生成设置链接，并在浏览器中注册已有的侧边对话。
 
-Worker 会先向 Muse 刷新授权命令提交的凭据，再启用配对。对于已保存的配对，`begin_muse_pairing` 返回上次刷新结果。`unverified` 表示尚未验证，`verified` 表示刷新成功，`rejected` 表示 Muse 拒绝了凭据。
+实例从授权命令导入凭据时，会在激活前向 Muse 刷新验证。对于已保存配对，`begin_muse_pairing` 报告最近一次刷新结果。`unverified` 表示实例尚未确认凭据，`verified` 表示刷新成功，`rejected` 表示 Muse 拒绝了凭据。
 
 ## 排查未收到的通知
 
-请 Muse 按回执 ID 查询投递状态。即使尚未配置连接器，也可以用原来的 `Idempotency-Key` 重发 Webhook，查看该通知的状态。
+请 Muse 检查回执 ID 的投递状态。设置连接器之前，也可以用相同的 `Idempotency-Key` 重复原始 webhook。多账号时每个账号有自己的副本和回执；`get_delivery_status` 会报告回执属于哪个账号。
 
-| 状态 | 含义与排查方法 |
+| 状态 | 含义 |
 | --- | --- |
-| `queued` | 正在等待 Worker 投递。请检查保存的配对信息、设备授权和设备的 VM 租约。 如果 Muse 对投递返回 HTTP 429，Worker 会保留正文，在投递次数和有效期限制内重试。 |
-| `sending` | Worker 已领取事件，正在连接或发送。 |
-| `sent` | Muse 已确认接收。请打开 Worker 收到通知时选中的目标对话。 |
-| `suppressed` | 来源规则、消息撤回或熔断器等都可能阻止投递。`message_retracted` 表示投递前 Slack 或 X 已删除原帖，或 LINE 已撤回消息。查看回执中的 `reason`，`source_open` 表示该来源已达到上限，`circuit_open` 表示已达到全局上限。 Worker 在每次发送前确认对话是否存在。回执中的 `side_chat_missing` 表示 Muse 返回了 404。在设置页面选择现有对话后即可恢复新通知的投递。已被抑制的通知不会重发。 |
-| `expired` | 通知已排队一小时，超过投递期限。 |
-| `unknown` | 消息可能已经发送，但 Worker 未能确认结果，或者两分钟的投递许可已经过期。发送新通知前请先查看侧边对话。 |
+| `queued` | 等待投递尝试。检查已保存配对、设备授权和 VM 租约。如果 Muse 对发帖返回 HTTP 429，实例会保留正文并在投递预算和过期窗口内重试。 |
+| `sending` | 实例已领取该事件，正在连接或发帖。 |
+| `sent` | Muse 已确认发帖。打开实例接受通知时所选的侧边对话。 |
+| `suppressed` | 实例停止了投递。来源规则、已撤回消息或熔断器都可抑制已排队事件。`message_retracted` 表示投递前 Slack 或 X 删除了消息，或 LINE 撤回了消息。熔断决定请查看回执的 `reason`。`source_open` 表示该来源达到上限，`circuit_open` 表示总尝试次数达到全局上限。实例在发帖前会立即检查对话是否存在。`side_chat_missing` 回执表示 Muse 返回 404。在设置页面选择已有对话可恢复新投递。已被抑制的通知保持抑制。 |
+| `expired` | 通知在收到后等待了一小时，投递窗口已关闭。 |
+| `unknown` | 可能已发送后实例无法确认结果，或两分钟投递授权已过期。发送另一条通知前先查看侧边对话。 |
 
-如果通知在提交前发送失败，Worker 在等待重试期间仍可向其他对话投递通知。如果消息可能已到达 Muse，Worker 会记录为 `unknown`，由你决定是否重发，以免因确认响应丢失而重复投递。[Gadget SDK 消息传输协议](https://github.com/facebookincubator/muse-gadget-sdk/blob/e17081a45941415d483642dbe21c2a2e6ef85a13/linux/src/musegadget/link_client.py)
+如果投递在提交前失败，该投递等待重试期间其他对话仍可收到通知。如果帖子可能已经到达 Muse，实例记录 `unknown` 并把决定留给你。这样可避免确认丢失时重复发帖。[Gadget SDK 对话传输](https://github.com/facebookincubator/muse-gadget-sdk/blob/e17081a45941415d483642dbe21c2a2e6ef85a13/linux/src/musegadget/link_client.py)
 
-每条通知都保留接收时的设备配对、VM 和会话 ID。如果更改设备配对或 VM 配置，请在过期前恢复原配置以继续投递。设备重新配对后，在设置页面注册目标对话。
+每个回执保留其设备配对、VM 和会话 ID。如果更改配对或 VM 配置，请在过期前恢复以继续等待中的投递。每个新配对都要在设置页面注册目标。
 
 ## 恢复凭据加密密钥
 
-Worker 使用 AES-256-GCM 加密保存的 Muse 设备令牌和 Bluesky 会话。请在密码管理器中备份 `CREDENTIAL_ENCRYPTION_KEY`。重新部署同一个 Worker 时请使用原密钥。如果 `get_setup_status` 返回的 `credentialStorageReady` 为 `false`，请检查 Worker 的密钥配置，并从备份中恢复原值。如果丢失原密钥，已加密的记录将无法解密。请部署使用新存储的 Worker，用重新授权的设备凭据完成首次配置。
+实例用 AES-256-GCM 加密保存的 Muse 设备令牌和 Bluesky 会话。把 `CREDENTIAL_ENCRYPTION_KEY` 保存在密码管理器中，并为本实例永远使用同一密钥。如果 `get_setup_status` 报告 `credentialStorageReady: false`，检查 `.env` 并从备份恢复原值，然后重启。替换密钥无法打开用丢失密钥加密的记录。如果原密钥不可用，停止实例，把旧数据库文件移开，用新数据库和新密钥启动，并为每个账号重新进行初始设置。
 
 ## 更新设备授权
 
-配对失效时，在配对页面输入同一 Worker 地址并选中 **Replace existing pairing**，然后重新注册侧边对话。事件来源和连接器继续使用原地址，待投递的通知仍属于原配对。如果在 Cloudflare 设置了三个 Muse 密钥，而只有 SDK 令牌有误，请直接更正并重新部署。如需将此配置切换为新配对，请先确认 Worker 能读取已保存的凭据，再同时移除三个 Muse 密钥，重新部署并运行替换命令。 也可在终端运行 `npm run pair -- --replace`。
+要替换已被撤销的主账号配对，可以重置它（`POST /v1/setup/reset`，见 README）并索取新的浏览器设置链接，或打开同一实例地址的配对页面选择 **Replace existing pairing**，然后重新注册侧边对话。已有发送方和连接器保持其 URL 不变。待发投递保留原配对。如果在 `.env` 中配置了三个 Muse 引导值，在那里修正错误的 SDK 令牌并重启。要从这些值切换到新配对，先确认实例能打开已保存凭据，再把三个值一起删除、重启并运行替换。终端会话运行 `npm run pair -- --replace`。
 
-Worker 使用标准设备 API `api.muse.ai` 和加密的 Link 网关 `hatch.metaaivm.com`。如果设置了 `MUSE_VM_ID`，注册时只在指定的 VM 上查找对话。请确认该 VM 已分配给设备。如果未设置，注册时会先检查默认 VM（如果有），再依次检查其他已分配给设备的 VM，直到找到对话。选择已注册的名称时，Worker 会在为该名称保存的 VM 上查找对话。如需重新查找对话，请在设置页面使用相同的名称和会话 ID 重新注册。更改 `MUSE_VM_ID` 会切换到另一组对话注册记录，不会迁移现有记录。[Gadget SDK 设备 API](https://github.com/facebookincubator/muse-gadget-sdk/blob/e17081a45941415d483642dbe21c2a2e6ef85a13/linux/src/musegadget/muse_api.py)
+配对被撤销的附加账号，在清除其已保存配对后索取该标签的浏览器设置链接重新授权；期间其他账号继续工作。尚无按账号重置的端点，因此如果 `create_browser_setup_link` 报告该账号已配对，请等待按账号重新授权的流程，或在手动编辑数据库前寻求帮助。
+
+实例使用 `api.muse.ai` 的标准设备 API 和 `hatch.metaaivm.com` 的加密 Link 网关。如果设置了 `MUSE_VM_ID`，注册只搜索该 VM。确认设备对它有租约。否则注册先检查默认 VM（如有），再搜索其他已租用 VM 直到找到对话。选择已注册名称时，实例检查为该名称保存的 VM。要重新搜索对话，在设置页面用相同名称和会话 ID 重新注册。更改 `MUSE_VM_ID` 会切换到另一组对话注册，不会移动已有注册。[Gadget SDK 设备 API](https://github.com/facebookincubator/muse-gadget-sdk/blob/e17081a45941415d483642dbe21c2a2e6ef85a13/linux/src/musegadget/muse_api.py)
 
 ## 发送 Webhook
 
-向 `POST /v1/hooks/custom` 发送请求，将 `HOOK_TOKEN` 用作 Bearer 令牌。在设置页面暂停或筛选这些通知时，来源名称为 `custom`。
+向你的公开实例地址发送 `POST /v1/hooks/custom`，以 `HOOK_TOKEN` 为 Bearer 令牌。在设置页面更改暂停和筛选规则时，来源名用 `custom`。
 
-| 输入 | 处理方式 |
+| 输入 | 行为 |
 | --- | --- |
-| `application/json` 或以 `+json` 结尾的子类型 | 验证 JSON 语法并投递原文，保留整数值和空白字符。 |
-| `text/plain` 或无 Content-Type | 原样投递文本。 |
-| `application/x-www-form-urlencoded` | 转换为名称与值的键值对数组，以保留重复字段。 |
-| `X-Event-Type` | 过滤规则使用的事件类型，默认为 `notification`。来源名称和事件类型均为 1 至 64 个字符，以小写 ASCII 字母或数字开头，后续字符还可以包含 `_` 和 `-`。 |
-| `Idempotency-Key` | 同一来源内的唯一事件标识符，最多 128 个可打印的 ASCII 字符，不含空格。省略时，每个 POST 都会作为新事件处理。 |
+| `application/json` 或 `+json` 子类型 | 检查 JSON 语法并投递原始文本，保留整数值和空白。 |
+| `text/plain` 或无 Content-Type | 按收到原样投递文本。 |
+| `application/x-www-form-urlencoded` | 把字段转换为名称/值对数组，以保留重复字段名。 |
+| `X-Event-Type` | 筛选使用的事件类型。默认为 `notification`。来源名和事件类型为 1 到 64 个字符，以小写 ASCII 字母或数字开头，后续还可包含 `_` 和 `-`。 |
+| `Idempotency-Key` | 来源内唯一的事件标识。最多 128 个可打印 ASCII 字符，不含空格。省略则每个 POST 都视为新事件。 |
 
-请求正文和解码后的文本各自最多为 32 KiB。正文只应包含希望交给 Muse 的信息。Worker 接收新事件时会保存当时选中的目标会话。
+请求正文和解码后文本各最多 32 KiB。只包含你打算发送给 Muse 的信息。实例在接受每个新事件时记录每个账号当前的目标，并 fan-out 到所有已配置账号。
 
-服务专用接口接受的请求正文最大为 512 KiB，提取的每条通知文本最大为 32 KiB。接口按各服务要求的格式响应。在设置页面暂停或筛选通知时，可使用 URL 中的来源名称（如 `telegram`）和事件类型（如 `edited_message`）。[服务设置](../README.zh-CN.md#直接连接服务)
+内置服务端点接受最多 512 KiB 的请求正文。每条生成的通知最多包含 32 KiB 文本。它们以服务期望的格式回复。在设置页面用 URL 中的来源名（例如 `telegram`）和事件类型（例如 `edited_message`）暂停或筛选通知。[服务设置](../README.zh-CN.md#直接连接服务)
 
-每个来源在滚动的 60 秒内最多提交 10 个新事件。超出限制时返回 HTTP `429` 和 `Retry-After: 60`。所有来源合计每 60 秒最多获得 3 次投递许可，同时只处理一条。重试也占用配额。自收到事件起，去重和回执查询的有效期为 7 天。下次访问存储时会更新过期状态并删除旧记录。限额定义在 `src/store.ts` 中。
+每个来源在滚动 60 秒内最多提交 10 个新事件。超出请求收到 HTTP `429` 和 `Retry-After: 60`。所有来源合计，存储在滚动 60 秒内最多授权三次投递尝试，一次一个。重试计入此上限。回执查询和去重覆盖收到后七天。下一次存储操作会应用过期并删除旧历史。上限定义在 `src/store.ts`。
 
 ## MCP 工具
 
-| 工具 | 参数与结果 | 权限 |
+用 Bearer 令牌连接公开实例地址的 `/mcp`（或从设备本身连接 `http://127.0.0.1:8787/mcp`）。`MCP_ADMIN_TOKEN` 为管理角色，`MCP_TOKEN` 为只读，`MCP_RECOVERY_TOKEN` 为熔断恢复角色。未授权请求得到 `401`。
+
+| 工具 | 参数与结果 | 访问 |
 | --- | --- | --- |
-| `begin_muse_pairing` | 返回节点 ID 和登录步骤，或已保存配对的最近验证结果。授权命令在更换配对时使用 `replace: true`。 | 管理员 |
-| `create_browser_setup_link` | `sessionId`（目标侧边对话 ID）。生成十分钟内有效、只能使用一次的 Gadget 授权链接。已配对的 Worker 需要先重置。 | 管理员 |
-| `create_settings_link` | 生成一次性 `/v1/setup/settings` 链接。通过浏览器注册或选择对话，以及修改来源的暂停和过滤规则。链接和浏览器会话在十分钟后过期。 | 管理员 |
-| `get_setup_status` | 根据 Worker 中的配置返回 `deviceConfigured`、`credentialStorageReady`、`active` 和 `ready`。如果 `CIRCUIT_BREAKER` 配置无效，则返回 `ready: false` 和 `reason: invalid_circuit_breaker`。 | 只读 |
-| `send_test_notification` | `requestId`（UUID）。向当前目标对话排入一条固定内容的测试通知，返回回执。来源为 `museknock-test`，事件类型为 `test`。 | 管理 |
-| `list_side_chats` | 列出在 MuseKnock 中注册的名称、会话 ID 和当前目标。 | 只读 |
-| `list_sources` | 无参数。列出有接收记录或投递规则的来源。 | 只读 |
-| `get_delivery_status` | `id`（回执 ID）。返回投递信息，不含正文。 | 只读 |
-| `get_delivery_breaker` | 返回全局剩余额度和各来源的尝试次数。 | 只读 |
-| `rearm_delivery_breaker` | `expectedGeneration`。达到任一上限且所有在途尝试结束后，重置全局和各来源的额度。 | 恢复 |
+| `begin_muse_pairing` | 可选 `account`、`replace`。返回节点 ID 和私有登录步骤，或已保存配对的最近验证结果。授权命令用 `replace: true` 请求替换。 | 管理 |
+| `create_browser_setup_link` | `sessionId`（目标侧边对话 ID），可选 `account` 标签（省略为主账号）。签发有效期十分钟的一次性 Gadget 授权链接。已配对账号请先重置。 | 管理 |
+| `create_settings_link` | 返回指向 `/v1/setup/settings` 的一次性链接。在浏览器打开以注册或选择对话（主账号）并更改来源规则。链接和浏览器会话十分钟后过期。 | 管理 |
+| `get_setup_status` | 从本地配置返回 `deviceConfigured`、`credentialStorageReady`、`active`、`ready` 和按账号的 `accounts` 摘要。`CIRCUIT_BREAKER` 设置无效时返回 `ready: false` 和 `reason: invalid_circuit_breaker`。 | 只读 |
+| `send_test_notification` | `requestId`（UUID），可选 `account`（省略测试所有账号）。为每个目标账号当前对话排队一条固定测试通知并返回回执。来源是 `museknock-test`，事件类型是 `test`。 | 管理 |
+| `list_side_chats` | 可选 `account`。列出本地注册的名称和会话 ID，并按账号指出当前目标。 | 只读 |
+| `list_sources` | 无参数。列出有回执历史或投递规则的来源。 | 只读 |
+| `get_delivery_status` | `id`（回执 ID）。返回投递元数据，包括账号，不含事件正文。 | 只读 |
+| `get_delivery_breaker` | 返回全局预算和每个来源已用的尝试数。 | 只读 |
+| `rearm_delivery_breaker` | `expectedGeneration`。达到上限且所有进行中发送结束后重置两个预算。 | 恢复 |
 
-设置链接是短期有效的授权 URL。不要分享链接，请确认是您自己的 Worker 地址并亲自在浏览器中提交设置。打开后页面使用 HTTP-only Cookie 和同源表单提交。注册名区分大小写，去除首尾空格后长度为 1 至 64 个字符。首位使用 Unicode 字母或数字，之后还允许组合标记、空格、英文句点、下划线和连字符。会话 ID 区分大小写，允许使用 1 至 64 个 ASCII 字母、数字或连字符。注册或切换目标时，Worker 会先向 Muse 查询会话是否存在，查询过程不会发送消息。要继续原有对话，请使用该侧边对话的会话 ID。Worker 无法加载配对信息或尚未选定目标对话时，已通过身份验证的通知请求将收到 HTTP `503`。
+设置链接是临时能力。请保密，只在你的实例地址打开，并亲自在浏览器提交修改。页面要求同源表单提交，打开链接后使用 HTTP-only cookie。注册名称区分大小写，修剪后 1 到 64 个字符。以 Unicode 字母或数字开头，之后可用字母、数字、组合标记、空格、句点、下划线和连字符。会话 ID 区分大小写，接受 1–64 个 ASCII 字母、数字或连字符。注册和选择会在更改目标前向 Muse 验证会话存在。使用已有侧边对话的 ID。在实例能加载配对且有当前目标之前，已认证通知返回 HTTP `503`。
 
-轮换 Webhook 或 MCP 令牌时，在 Cloudflare 更新对应的 Worker 密钥并部署，再更新使用该令牌的发送端或连接器。 如果曾将 Telegram 的 Webhook 密钥用于 MCP 或通用 Webhook，请分别为两者生成新值，并通过 `setWebhook` 向 Telegram 注册新的密钥。
+轮换 webhook 或 MCP 令牌时，更新 `.env` 中对应值，重启实例，并更新使用每个令牌的发送方或连接器。如果 Telegram webhook 密钥也被用作 MCP 或通用 webhook 令牌，把两者都轮换为独立值，并用 `setWebhook` 注册新的 Telegram 密钥。
 
 ## 可选的 CLI 配置
 
-使用 Node.js 22.12 或更高版本，在本仓库中运行 `npm ci` 和 `npm run setup`，在 `.dev.vars` 中生成本地 Worker 密钥。已有 Worker 需要使用原来的加密密钥。运行 `npx wrangler login` 和 `npm run deploy:local`，然后通过 MCP 检查配对状态。
+使用 Node.js 22.12 或更高版本，在本仓库运行 `npm ci` 和 `npm run setup`，在 `.env` 中生成本地令牌（权限 `600`，保留已有值）。自行添加 `MUSE_SDK_TOKEN` 和任何附加账号，构建并启动实例。已有实例请使用原始加密密钥：`npm run setup` 从不替换已设置的值。

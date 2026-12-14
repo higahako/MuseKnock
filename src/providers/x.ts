@@ -1,7 +1,7 @@
 import { HTTPException } from 'hono/http-exception'
 import { z } from 'zod'
 import { parseJson, verifyHmac, type ProviderDelivery } from '../provider.ts'
-import type { WorkerEnv } from '../webhook.ts'
+import type { AppEnv } from '../webhook.ts'
 
 const envelope = z.object({ data: z.object({ event_type: z.string().min(1) }).passthrough() })
 const post = z.object({
@@ -38,7 +38,7 @@ async function challenge(request: Request, secret: string) {
   )
 }
 
-export async function x(request: Request, env: WorkerEnv['Bindings']): Promise<ProviderDelivery> {
+export async function x(request: Request, env: AppEnv['Bindings']): Promise<ProviderDelivery> {
   const secret = env.X_OAUTH2_CLIENT_SECRET
   if (!secret) throw new HTTPException(503, { message: 'Configure X_OAUTH2_CLIENT_SECRET' })
   if (request.method === 'GET') return { response: await challenge(request, secret) }

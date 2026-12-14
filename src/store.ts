@@ -1,3 +1,4 @@
+import type { NodeStorage } from './node-storage.ts'
 import type { BreakerStatus, CircuitBreaker, SuppressionReason } from './circuit-breaker.ts'
 import type { Claim, Delivery, Outcome } from './delivery.ts'
 
@@ -45,11 +46,11 @@ function decodeRule(row: RuleRow): Rule {
 }
 
 export class DeliveryQueue {
-  private readonly sql: SqlStorage
+  private readonly sql: NodeStorage['sql']
   private readonly holdSince: number | undefined
 
   constructor(
-    private readonly storage: DurableObjectStorage,
+    private readonly storage: NodeStorage,
     private readonly destination: string | null,
     private readonly breaker?: CircuitBreaker,
   ) {
@@ -99,16 +100,16 @@ export class DeliveryQueue {
         destination TEXT NOT NULL,
         vmId TEXT NOT NULL,
         messageId TEXT,
-        UNIQUE (source, key)
+        UNIQUE (destination, source, key)
       );
       CREATE INDEX IF NOT EXISTS arrivals ON events(source, createdAt);
       CREATE INDEX IF NOT EXISTS source_message ON events(source, messageId) WHERE messageId IS NOT NULL;
       CREATE INDEX IF NOT EXISTS history ON events(createdAt);
       CREATE INDEX IF NOT EXISTS pending ON events(state, createdAt);
       CREATE TABLE IF NOT EXISTS event_groups (
-        source TEXT NOT NULL, groupKey TEXT NOT NULL,
+        destination TEXT NOT NULL DEFAULT '', source TEXT NOT NULL, groupKey TEXT NOT NULL,
         id TEXT NOT NULL UNIQUE REFERENCES events(id) ON DELETE CASCADE,
-        PRIMARY KEY (source, groupKey)
+        PRIMARY KEY (destination, source, groupKey)
       );
       CREATE TABLE IF NOT EXISTS retractions (
         source TEXT NOT NULL, messageId TEXT NOT NULL, receivedAt INTEGER NOT NULL,
@@ -122,7 +123,7 @@ export class DeliveryQueue {
       CREATE TABLE IF NOT EXISTS lease_snapshots (
         destination TEXT NOT NULL PRIMARY KEY, vmIds TEXT NOT NULL, retryAt INTEGER NOT NULL
       );
-      CREATE TABLE IF NOT EXISTS authorizations (startedAt INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS authorizations (startedAt INTEGER NOT NULL, destination TEXT);
       CREATE TABLE IF NOT EXISTS rules (
         source TEXT NOT NULL PRIMARY KEY,
         paused INTEGER NOT NULL DEFAULT 0,
@@ -138,6 +139,49 @@ export class DeliveryQueue {
       );
       CREATE UNIQUE INDEX IF NOT EXISTS active_side_chat ON side_chats(destination) WHERE active = 1;
     `)
+    this.migrateMultiAccount()
+  }
+
+  // Multi-account: fan-out needs the same (source,key) once per
+  // destination. Rebuild pre-existing tables in place, preserving rows.
+  private migrateMultiAccount() {
+    const schema = (name: string) => this.sql.exec<{ sql: string }>(
+      "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?", name).toArray()[0]?.sql ?? ''
+    if (/UNIQUE\s*\(\s*source\s*,\s*key\s*\)/i.test(schema('events'))) {
+      this.sql.exec(`
+        CREATE TABLE events_v2 (
+          id TEXT NOT NULL PRIMARY KEY, source TEXT NOT NULL, key TEXT NOT NULL,
+          type TEXT NOT NULL, text TEXT NOT NULL, state TEXT NOT NULL,
+          createdAt INTEGER NOT NULL, heldMs INTEGER NOT NULL DEFAULT 0,
+          startedAt INTEGER, attempt TEXT, outcome TEXT, reason TEXT,
+          sessionId TEXT NOT NULL, destination TEXT NOT NULL, vmId TEXT NOT NULL,
+          messageId TEXT, UNIQUE (destination, source, key)
+        );
+        INSERT INTO events_v2 SELECT * FROM events;
+        DROP TABLE events;
+        ALTER TABLE events_v2 RENAME TO events;
+        CREATE INDEX IF NOT EXISTS arrivals ON events(source, createdAt);
+        CREATE INDEX IF NOT EXISTS source_message ON events(source, messageId) WHERE messageId IS NOT NULL;
+        CREATE INDEX IF NOT EXISTS history ON events(createdAt);
+        CREATE INDEX IF NOT EXISTS pending ON events(state, createdAt);
+      `)
+    }
+    if (!schema('event_groups').includes('destination')) {
+      this.sql.exec(`
+        CREATE TABLE event_groups_v2 (
+          destination TEXT NOT NULL DEFAULT '', source TEXT NOT NULL, groupKey TEXT NOT NULL,
+          id TEXT NOT NULL UNIQUE REFERENCES events(id) ON DELETE CASCADE,
+          PRIMARY KEY (destination, source, groupKey)
+        );
+        INSERT INTO event_groups_v2 SELECT COALESCE((SELECT destination FROM events WHERE events.id = event_groups.id), ''),
+          source, groupKey, id FROM event_groups;
+        DROP TABLE event_groups;
+        ALTER TABLE event_groups_v2 RENAME TO event_groups;
+      `)
+    }
+    if (!schema('authorizations').includes('destination')) {
+      this.sql.exec('ALTER TABLE authorizations ADD COLUMN destination TEXT')
+    }
   }
 
   getActiveSideChat(): SideChatTarget | undefined {
@@ -218,13 +262,13 @@ export class DeliveryQueue {
         .exec<{
           id: string
           state: State
-        }>('SELECT id, state FROM events WHERE source = ? AND key = ?', event.source, event.key)
+        }>('SELECT id, state FROM events WHERE destination = ? AND source = ? AND key = ?', this.destination, event.source, event.key)
         .toArray()[0]
       if (existing) return { ...existing, duplicate: true }
       if (event.coalesceKey) {
         const grouped = this.sql.exec<{ id: string; state: State }>(
-          'SELECT events.id, state FROM event_groups JOIN events USING (id) WHERE event_groups.source = ? AND groupKey = ?',
-          event.source, event.coalesceKey,
+          'SELECT events.id, state FROM event_groups JOIN events USING (id) WHERE event_groups.destination = ? AND event_groups.source = ? AND groupKey = ?',
+          this.destination, event.source, event.coalesceKey,
         ).toArray()[0]
         if (grouped) return { ...grouped, duplicate: true }
       }
@@ -236,8 +280,8 @@ export class DeliveryQueue {
         .exec<{
           count: number
         }>(
-          'SELECT COUNT(*) AS count FROM events WHERE source = ? AND createdAt > ?',
-          event.source,
+          'SELECT COUNT(*) AS count FROM events WHERE destination = ? AND source = ? AND createdAt > ?',
+          this.destination, event.source,
           now - minute,
         )
         .one()
@@ -260,7 +304,7 @@ export class DeliveryQueue {
       if (event.coalesceKey) {
         // A filtered callback cannot reserve the message for its other subscribed event types.
         this.sql.exec(
-          `INSERT INTO event_groups SELECT source, ?, id FROM events WHERE id = ? AND NOT EXISTS
+          `INSERT INTO event_groups SELECT destination, source, ?, id FROM events WHERE id = ? AND NOT EXISTS
            (SELECT 1 FROM rules WHERE rules.source = events.source AND ${typeFiltered})`,
           event.coalesceKey, id,
         )
@@ -293,7 +337,7 @@ export class DeliveryQueue {
     const now = Date.now()
     this.prune(now)
     const active = this.sql
-      .exec<{ startedAt: number }>("SELECT startedAt FROM events WHERE state = 'sending' LIMIT 1")
+      .exec<{ startedAt: number }>("SELECT startedAt FROM events WHERE state = 'sending' AND destination = ? LIMIT 1", this.destination)
       .toArray()[0]
     if (active) return active.startedAt + deliveryTimeout
     const { readyAt } = this.sql.exec<{ readyAt: number | null }>(
@@ -309,8 +353,8 @@ export class DeliveryQueue {
         count: number
         oldest: number | null
       }>(
-        'SELECT COUNT(*) AS count, MIN(startedAt) AS oldest FROM authorizations WHERE startedAt > ?',
-        now - minute,
+        'SELECT COUNT(*) AS count, MIN(startedAt) AS oldest FROM authorizations WHERE destination = ? AND startedAt > ?',
+        this.destination, now - minute,
       )
       .one()
     return Math.max(readyAt, count >= deliveriesPerMinute && oldest !== null ? oldest + minute : now)
@@ -325,9 +369,10 @@ export class DeliveryQueue {
       const { busy, recent } = this.sql
         .exec<{ busy: number; recent: number }>(
           `
-        SELECT EXISTS (SELECT 1 FROM events WHERE state = 'sending') AS busy,
-          (SELECT COUNT(*) FROM authorizations) AS recent
+        SELECT EXISTS (SELECT 1 FROM events WHERE state = 'sending' AND destination = ?) AS busy,
+          (SELECT COUNT(*) FROM authorizations WHERE destination = ?) AS recent
       `,
+          this.destination, this.destination,
         )
         .one()
       if (busy || recent >= deliveriesPerMinute) return null
@@ -348,7 +393,7 @@ export class DeliveryQueue {
 
       const attempt = crypto.randomUUID()
       const grant = () => {
-        this.sql.exec('INSERT INTO authorizations(startedAt) VALUES (?)', now)
+        this.sql.exec('INSERT INTO authorizations(startedAt, destination) VALUES (?, ?)', now, this.destination)
         this.sql.exec(
           "UPDATE events SET state = 'sending', startedAt = ?, attempt = ?, outcome = NULL WHERE id = ?",
           now,

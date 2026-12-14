@@ -1,9 +1,8 @@
 node_modules/
-.wrangler/
-.dev.vars*
-!.dev.vars.example
+dist/
 .env
 .env.*
-dist/
-
-/docs/
+!.env.example
+*.db
+*.db-wal
+*.db-shm

@@ -1,6 +1,6 @@
 import { HTTPException } from 'hono/http-exception'
 import { verifyHmac, type ProviderDelivery } from '../provider.ts'
-import type { WorkerEnv } from '../webhook.ts'
+import type { AppEnv } from '../webhook.ts'
 
 function signedForm(url: string, form: URLSearchParams): string {
   // Twilio signs all fields, including new fields, with distinct values sorted for each name.
@@ -25,7 +25,7 @@ function singleValue(form: URLSearchParams, name: string): string | undefined {
 
 export async function twilio(
   request: Request,
-  env: WorkerEnv['Bindings'],
+  env: AppEnv['Bindings'],
 ): Promise<ProviderDelivery> {
   const secret = env.TWILIO_AUTH_TOKEN
   if (!secret) throw new HTTPException(503, { message: 'Configure TWILIO_AUTH_TOKEN first' })

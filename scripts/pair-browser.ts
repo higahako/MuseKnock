@@ -5,11 +5,11 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { z } from 'zod'
 import { museDeviceSchema } from '../src/muse-device.ts'
 import { pairMac } from './mac-pairing.ts'
-import { beginPairing, uploadPairing } from './worker-pairing.ts'
+import { beginPairing, uploadPairing } from './instance-pairing.ts'
 
 const host = '127.0.0.1'
 const input = z.object({
-  worker: z.string().trim().pipe(z.url()).transform(value => new URL(value)).refine(url =>
+  instance: z.string().trim().pipe(z.url()).transform(value => new URL(value)).refine(url =>
     url.protocol === 'https:' && !url.username && !url.password &&
     url.pathname === '/' && !url.search && !url.hash),
   admin: z.string().trim().regex(/^[\x21-\x7e]{1,1024}$/),
@@ -67,22 +67,22 @@ export async function startPairingPage(replace = false, defaultDirect = true) {
     try {
       const result = await readInput(request)
       if (!result?.success) return response.writeHead(400).end()
-      const { worker, admin, sdkToken, replace, direct = defaultDirect } = result.data
-      const connection = { worker, admin, signal }
+      const { instance, admin, sdkToken, replace, direct = defaultDirect } = result.data
+      const connection = { instance, admin, signal }
       response.writeHead(200, { 'Content-Type': 'application/x-ndjson; charset=utf-8' })
       const report = (message: string) => response.write(JSON.stringify({ message }) + '\n')
       try {
-        report('Checking your Worker…')
+        report('Checking your instance…')
         const pairing = await beginPairing(connection, replace)
         if (pairing.state === 'configured') {
           if (pairing.verification === 'rejected')
             throw new Error('Muse rejected the saved credentials. Select Replace existing pairing and try again.')
-          report('This Worker already has a pairing. Continue with side chat registration in Muse.')
+          report('This instance already has a pairing for that account. Continue with side chat registration in Muse.')
         } else {
           report('Starting Bluetooth. Allow access if macOS asks.')
           await pairMac({ nodeId: pairing.nodeId, sdkToken, direct }, (device, radio) =>
             uploadPairing(connection, device, pairing.replaces, radio), signal, report)
-          report('Pairing saved in your Worker. Register the side chat through the Muse connector.')
+          report('Pairing saved in your instance. Register the side chat through the Muse connector.')
         }
         response.once('finish', close)
         response.end(JSON.stringify({ done: true }) + '\n')

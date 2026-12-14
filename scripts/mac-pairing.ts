@@ -45,7 +45,7 @@ export async function pairMac(
       }
       const message = event.parse(raw)
       if ('directAdvertising' in message) {
-        report('In Muse, enable community devices under Settings → Devices, then tap + and select ' + message.directAdvertising + ' directly. Approve the request on your Mac and continue setup in Muse. Wait for confirmation that pairing was saved in your Worker.')
+        report('In Muse, enable community devices under Settings → Devices, then tap + and select ' + message.directAdvertising + ' directly. Approve the request on your Mac and continue setup in Muse. Wait for confirmation that pairing was saved in your instance.')
       } else if ('advertising' in message) {
         report('Open a Bluetooth LE reader on your iPhone (such as nRF Connect). Connect to ' + message.advertising + '.')
         report('Open service ' + message.service + ', then write to the MuseKnock verification characteristic ' + message.characteristic + '.')
@@ -65,7 +65,7 @@ export async function pairMac(
     }
     const [code] = await exited
     if (!saved || code !== 0) throw new Error(saved
-      ? 'Worker pairing was saved, but the Mac could not finish sending the Bluetooth completion notification. Check the device in Muse before retrying.'
+      ? 'Instance pairing was saved, but the Mac could not finish sending the Bluetooth completion notification. Check the device in Muse before retrying.'
       : 'Bluetooth pairing did not complete. See the Mac message above.')
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT')

@@ -15,6 +15,7 @@ export type BrowserSetupSession = {
   expiresAt: number
   nodeId: string
   sideChatId?: string
+  account?: string
   notice?: 'delivery_pending' | 'chat_registration_failed' | 'delivery_failed'
   waterfallId: string
   csrf?: string
@@ -59,12 +60,25 @@ async function jsonResponse(response: Response): Promise<Json> {
 }
 
 async function postHatch(path: string, body: Json, bearer: string, request: Request): Promise<Json> {
-  return jsonResponse(await request(hatchBase + path, {
+  const response = await request(hatchBase + path, {
     method: 'POST', redirect: 'manual', signal: AbortSignal.timeout(timeoutMs),
     headers: { Accept: 'application/json', 'Content-Type': 'application/json; charset=utf-8',
       'X-API-Version': '1.0.0', Authorization: 'Bearer ' + bearer },
     body: JSON.stringify(body),
-  }))
+  })
+  try {
+    const data = await jsonResponse(response)
+    // Diagnostic only: key names, never values (2026-12-14 confirm-otp
+    // succeeded but a later stage failed; pinpoint which one).
+    console.warn('[browser-setup]', path, response.status, 'keys=' + Object.keys(data).join(','))
+    return data
+  } catch (error) {
+    if (error instanceof AuthError)
+      console.warn('[browser-setup]', path, error.status,
+        'type=' + (string(error.problem.type) ?? '-'),
+        'keys=' + Object.keys(error.problem).join(','))
+    throw error
+  }
 }
 
 async function postWeb(session: BrowserSetupSession, path: string, body: Json, request: Request): Promise<Json> {
@@ -78,25 +92,43 @@ async function postWeb(session: BrowserSetupSession, path: string, body: Json, r
       'Sec-Fetch-Site': 'same-origin', 'Sec-Fetch-Mode': 'cors', 'Sec-Fetch-Dest': 'empty',
       'X-Hatch-Waterfall-Id': session.waterfallId,
       ...(session.csrf ? { 'X-Hatch-CSRF-Token': session.csrf } : {}),
-      ...(session.cookies && Object.keys(session.cookies).length ? {
-        Cookie: Object.entries(session.cookies).map(([name, value]) => name + '=' + value).join('; '),
+      ...(session.cookies && Object.entries(session.cookies).some(([, value]) => value) ? {
+        Cookie: Object.entries(session.cookies).filter(([, value]) => value)
+          .map(([name, value]) => name + '=' + value).join('; '),
       } : {}),
     },
     body: JSON.stringify(body),
   })
   for (const header of response.headers.getSetCookie()) {
     const cookie = /^([^=;]+)=([^;]*)/.exec(header)
-    if (cookie) (session.cookies ??= {})[cookie[1]] = cookie[2]
+    if (!cookie) continue
+    if (cookie[2]) (session.cookies ??= {})[cookie[1]] = cookie[2]
+    else if (session.cookies) delete session.cookies[cookie[1]]
   }
   try {
     const data = await jsonResponse(response)
     const csrf = string(data.csrf_token)
+    // The hatch_native_auth_csrf cookie is a signed value distinct from the
+    // body's csrf_token (verified 2026-12-14: cookie 87 chars, token 43).
+    // Overwriting the jar cookie with the body token, or dropping the
+    // cookie, makes the next step fail with 403 csrfFailed. Keep the jar
+    // exactly as upstream sets it; only the header carries csrf_token.
     if (csrf) session.csrf = csrf
+    console.warn('[browser-setup]', path, response.status,
+      string(data.registration_state) ?? string(data.flow_state) ?? '-',
+      'cookies=' + Object.keys(session.cookies ?? {}).join(','),
+      'keys=' + Object.keys(data).join(','),
+      ...(data.auth_meta_session && typeof data.auth_meta_session === 'object'
+        ? ['metaKeys=' + Object.keys(data.auth_meta_session as Json).join(',')] : []))
     return data
   } catch (error) {
     if (error instanceof AuthError) {
       const csrf = string(error.problem.csrf_token)
       if (csrf) session.csrf = csrf
+      console.warn('[browser-setup]', path, error.status,
+        string(error.problem.type) ?? '-',
+        'cookies=' + Object.keys(session.cookies ?? {}).join(','),
+        'csrfHeader=' + (session.csrf ? 'yes' : 'no'))
     }
     throw error
   }
@@ -140,6 +172,9 @@ export async function encryptWebPassword(password: string, keyId: number, public
 }
 
 async function acceptCredentials(session: BrowserSetupSession, data: Json, sdkToken: string, request: Request) {
+  console.warn('[browser-setup] accept', 'keys=' + Object.keys(data).join(','),
+    'checkpoint=' + Boolean(data.checkpoint_required || data.checkpoint_url),
+    'twoFactor=' + Boolean(data.two_factor_required))
   if (data.checkpoint_required || data.checkpoint_url || data.reactivation_required || data.account_selection_required) {
     session.stage = 'error'
     session.error = { kind: 'manual_check' }
@@ -163,9 +198,12 @@ async function acceptCredentials(session: BrowserSetupSession, data: Json, sdkTo
   }
   const meta = data.auth_meta_session ? object(data.auth_meta_session) : null
   const frl = meta && string(meta.frl_access_token)
+  console.warn('[browser-setup] accept', 'frl=' + (frl ? 'yes' : 'no'))
   if (!frl) throw new Error('Muse login did not return a session')
   const exchanged = await postHatch('/hatch/login', { frl_access_token: frl }, frl, request)
   const access = string(exchanged.access_token)
+  console.warn('[browser-setup] hatch-login', 'access=' + (access ? 'yes' : 'no'),
+    'abraUser=' + (string(exchanged.abra_user_id) ? 'yes' : 'no'))
   if (!access || !string(exchanged.abra_user_id)) throw new Error('Muse did not return a Hatch session')
   const minted = await postHatch('/hatch/device_token/mint', {
     device_id: session.nodeId, sdk_token: sdkToken, abra_device_app_fbid: gadgetAppId,
@@ -174,6 +212,11 @@ async function acceptCredentials(session: BrowserSetupSession, data: Json, sdkTo
   const device = museDeviceSchema.safeParse({
     nodeId: session.nodeId, sdkToken, refreshToken: payload.refresh_token,
   })
+  console.warn('[browser-setup] mint', 'payloadKeys=' + Object.keys(payload).join(','),
+    'access=' + (string(payload.access_token) ? 'yes' : 'no'),
+    'deviceParse=' + device.success,
+    // Field names only, never values: which schema field rejected.
+    ...(device.success ? [] : ['parseIssues=' + device.error.issues.map(issue => issue.path.join('.')).join(',')]))
   if (!string(payload.access_token) || !device.success) throw new Error('Muse did not return complete gadget credentials')
   return { session, device: device.data }
 }
@@ -195,12 +238,14 @@ export async function beginWebLogin(session: BrowserSetupSession, contact: strin
   const fields: Json = { contact_point: contact }
   if (region) fields.region = region.toUpperCase()
   const sent = await postWeb(session, '/api/auth/native/send-otp', fields, request)
-  if (sent.registration_state === 'password_required' ||
-      (sent.registration_state === 'otp_sent' && sent.password_login_available !== false)) {
+  if (sent.registration_state === 'otp_sent') {
+    // Prefer the one-time code: Google-linked accounts may have no Muse
+    // password. Keep the password form as an alternative when available.
+    session.passwordAvailable = sent.password_login_available !== false
+    session.stage = 'otp'
+  } else if (sent.registration_state === 'password_required') {
     session.passwordAvailable = true
     session.stage = 'password'
-  } else if (sent.registration_state === 'otp_sent') {
-    session.stage = 'otp'
   } else {
     throw new Error('Unsupported Muse login state')
   }
@@ -211,14 +256,14 @@ export async function beginWebLogin(session: BrowserSetupSession, contact: strin
 export async function advanceWebLogin(session: BrowserSetupSession, action: string, value: string,
   sdkToken: string, request: Request = fetch): Promise<{ session: BrowserSetupSession; device?: MuseDevice }> {
   let response: Json
-  if (action === 'password' && session.stage === 'password' && session.passwordAvailable &&
-      session.keyId !== undefined && session.publicKey) {
+  if (action === 'password' && (session.stage === 'password' || session.stage === 'otp') &&
+      session.passwordAvailable && session.keyId !== undefined && session.publicKey) {
     const password = await encryptWebPassword(value, session.keyId, session.publicKey)
     response = await postWeb(session, '/api/auth/native/confirm-password', {
       password, remember_device: false, supports_muse_link_transparency: true,
       security_key_related_origins: true,
     }, request)
-  } else if (action === 'otp' && session.stage === 'otp') {
+  } else if (action === 'otp' && (session.stage === 'otp' || session.stage === 'password')) {
     response = await postWeb(session, '/api/auth/native/confirm-otp', { otp_code: value, return_to: '/' }, request)
   } else if (action === 'two_factor' && session.stage === 'two_factor' && session.selectedMethod) {
     response = await postWeb(session, '/api/auth/native/two-factor', {
@@ -234,7 +279,16 @@ export async function advanceWebLogin(session: BrowserSetupSession, action: stri
     throw new Error('Invalid login step')
   }
   session.error = undefined
-  return acceptCredentials(session, response, sdkToken, request)
+  try {
+    return await acceptCredentials(session, response, sdkToken, request)
+  } catch (error) {
+    // The credential was accepted upstream (confirm returned 2xx) and is
+    // consumed: the CSRF cookie is cleared, so re-entering the same code
+    // only yields 403 csrfFailed (observed 2026-12-14). Park the session
+    // in error stage; recovery is a fresh setup link, not a retry here.
+    if (session.stage !== 'two_factor') session.stage = 'error'
+    throw error
+  }
 }
 
 export function browserSetupError(error: unknown): BrowserSetupIssue {

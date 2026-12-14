@@ -23,12 +23,12 @@
 </style>
 <main>
   <h1>Pair MuseKnock</h1>
-  <p>Enter your deployed Worker details. Keep this page open and have your iPhone nearby.</p>
+  <p>Enter your MuseKnock instance details. Keep this page open and have your iPhone nearby.</p>
   <form method="post" autocomplete="off">
-    <label>Worker URL
-      <input name="worker" type="url" placeholder="https://museknock.example.workers.dev" required>
+    <label>Instance URL
+      <input name="instance" type="url" placeholder="https://museknock.example.com" required>
     </label>
-    <label>Worker admin token
+    <label>Instance admin token
       <input name="admin" type="password" autocomplete="off" required>
     </label>
     <label>Muse Gadget SDK token
@@ -67,13 +67,13 @@
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          worker: data.get('worker'), admin: data.get('admin'),
+          instance: data.get('instance'), admin: data.get('admin'),
           sdkToken: data.get('sdkToken'), replace: data.has('replace'), direct: data.has('direct'),
         }),
         signal: pairing.signal,
       })
       if (!response.ok) throw new Error(response.status === 400
-        ? 'Check the Worker URL and both tokens.' : 'Could not start pairing. Open the launcher again if needed.')
+        ? 'Check the instance URL and both tokens.' : 'Could not start pairing. Open the launcher again if needed.')
       const reader = response.body.getReader()
       const decoder = new TextDecoder()
       let pending = ''
@@ -94,7 +94,7 @@
           }
         }
       }
-      if (!done) throw new Error('The pairing connection ended. Check the Worker status before retrying.')
+      if (!done) throw new Error('The pairing connection ended. Check the instance status before retrying.')
       form.reset()
       status.textContent = 'Pairing complete. You can close this page.'
     } catch (error) {

@@ -1,173 +1,210 @@
 <h1 align="center">MuseKnock</h1>
-<p align="center"><strong>将 Webhook 通知送到你的 Muse 侧边对话</strong></p>
-
-<p align="center">
-  <a href="https://deploy.workers.cloudflare.com/?url=https://github.com/Code-Hex/MuseKnock"><img src="https://deploy.workers.cloudflare.com/button" alt="Deploy to Cloudflare"></a>
-</p>
+<p align="center"><strong>把 Webhook 送进你的 Muse 侧边对话</strong></p>
 
 <p align="center"><a href="README.md">English</a> · <a href="README.ja.md">日本語</a> · <strong>简体中文</strong></p>
 
-![Slack 敲响房门，X、LINE 和 Telegram 拿着信封排在门外，Muse 探出头来。](assets/museknock-doorstep.webp)
+![Slack knocks on the door as X, LINE, and Telegram wait with envelopes. Muse opens the door.](assets/museknock-doorstep.webp)
 
-MuseKnock 通过 Cloudflare Workers 把 Webhook 通知发送到已有的 Muse 侧边对话。请 Muse 生成临时设置链接，再在浏览器中选择目标对话。关闭电脑后，Worker 会继续投递通知。
+MuseKnock 是一个由你自己在常开设备（闲置手机、迷你电脑、家庭服务器等）上运行的小型 Node.js 服务器。它接收 Webhook、轮询 Discord 和 Bluesky，并把通知投递到已有的 Muse 侧边对话。一个实例可以同时服务多个 Muse 账号：默认情况下，每条通知都会 fan-out（每个账号各一份）到各账号所选的侧边对话。Muse 会签发临时设置链接，你可以在浏览器中选择每个目标对话。
 
-[快速开始](#快速开始) · [使用案例](docs/recipes/README.zh-CN.md)
+它没有托管部署，默认也没有公开入口。服务器只监听 `127.0.0.1:8787`，队列和加密后的凭据保存在本地 SQLite 文件（`node:sqlite`）中。只要运行它的设备保持开机，即使你的主力电脑关机，通知也能送达。
+
+[快速开始](#快速开始) · [使用案例](docs/recipes/README.zh-CN.md) · [运维指南](docs/operations.zh-CN.md)
 
 ```mermaid
 flowchart LR
-    hooks["Slack · X · LINE · …"] -->|Webhook| inbox
-    feeds["Discord · Bluesky"] -->|新事件| inbox
-    subgraph worker["Cloudflare Worker"]
-        cron["Cron（每 5 分钟）"]
-        setup["设置与管理页面"]
-        inbox["通知队列<br/>(Durable Object)"]
+    hooks["Slack · X · LINE · …"] -->|经你自己的隧道传入的 Webhook| inbox
+    feeds["Discord · Bluesky"] -->|每 5 分钟轮询| inbox
+    subgraph device["你的常开设备（Node.js）"]
+        poll["来源轮询（每 5 分钟）"]
+        setup["设置与配置页面"]
+        inbox["通知队列<br/>（SQLite 文件）"]
     end
-    cron -->|读取| feeds
-    admin["Muse MCP 连接器"] -->|生成链接| setup
-    browser["浏览器"] -->|设备授权与目标设置| setup
-    setup -->|保存凭据与目标| inbox
-    inbox -->|"Muse Link"| chat["已有的 Muse 侧边对话"]
+    poll -->|拉取| feeds
+    admin["Muse MCP 连接器"] -->|签发链接| setup
+    browser["浏览器"] -->|授权设备并设置目标| setup
+    setup -->|保存凭据和目标| inbox
+    inbox -->|"Muse Link"| chat["已有的 Muse 侧边对话<br/>（每个账号一个）"]
 ```
 
 ## 快速开始
 
-如果 Muse 已连接 Cloudflare，请在要接收通知的侧边对话中发送以下请求。
+你需要 Node.js 22.12 或更高版本（队列使用内置的 `node:sqlite`；已在 Node 26 实机验证）、一台常开设备、希望接收通知的 Muse 侧边对话，以及你的 Muse Gadget SDK 令牌。该令牌仅供个人非商业使用。[签发 SDK 令牌](https://gadgets.muse.ai/settings/sdk-tokens) · [SDK 令牌条款](https://gadgets.muse.ai/sdk-terms)
 
-> 请用我的 Cloudflare 连接器设置 https://github.com/Code-Hex/MuseKnock ，将此对话设为通知目标。请告诉我需要填写哪些密钥、注册哪个连接器，准备好后给我浏览器设置链接。
+**1. 安装并构建。**
 
-Muse 会在连接器的权限范围内准备 Worker。按 Muse 的提示完成步骤 1 和 2 中需要本人操作的部分，在 Cloudflare 或 Muse 指定的字段中填写密钥。打开步骤 3 的链接，确认是自己的 Worker 地址，再完成身份验证。
+```sh
+git clone <your-fork-url> museknock
+cd museknock
+npm ci
+npm run build        # 将 src/ 编译到 dist/（tsconfig.build.json）
+```
 
-如果浏览器授权失败，可以[使用 Mac 和 iPhone 上的 Muse 应用通过蓝牙配对同一个 Worker](docs/operations.zh-CN.md#首次授权设备)。配对后按步骤 4 注册目标对话并确认收到测试通知。
+**2. 配置 `.env`。** 把 [`.env.example`](.env.example) 复制为 `.env`，填入三个必填值，并收紧权限。管理令牌和加密密钥要分别生成，并都保存在密码管理器中。运行 `npm run setup` 可以把 `MCP_ADMIN_TOKEN` 和 `CREDENTIAL_ENCRYPTION_KEY`（以及可选的 `HOOK_TOKEN`、`MCP_TOKEN`）生成到 `.env`；SDK 令牌需自行填入。
 
-请准备 Cloudflare 和 GitHub 账户、要接收通知的 Muse 侧边对话，以及 Muse Gadget SDK 令牌（`MUSE_SDK_TOKEN`）。该令牌仅供个人非商业用途。[申请 SDK 令牌](https://gadgets.muse.ai/settings/sdk-tokens) · [使用条款](https://gadgets.muse.ai/sdk-terms)
-
-**1. 部署到 Cloudflare。** 选择 Worker 名称并填写以下三项 Secret。管理令牌和加密密钥分别生成，保存在密码管理器中，并记下部署后的 HTTPS 地址。
-
-| Worker 密钥 | 值 | 使用时间 |
+| `.env` 值 | 说明 | 需要保留多久 |
 | --- | --- | --- |
-| `MCP_ADMIN_TOKEN` | 用于 Muse 管理连接器的长随机令牌 | 长期保留 |
-| `CREDENTIAL_ENCRYPTION_KEY` | 用于加密凭据的独立 32 字节密钥。在密码管理器中随机生成 64 个十六进制字符（0–9、a–f），并妥善备份。 | 长期保留 |
-| `MUSE_SDK_TOKEN` | 在 [gadgets.muse.ai](https://gadgets.muse.ai/settings/sdk-tokens) 申请的 Gadget SDK 令牌 | 浏览器授权及后续令牌更新 |
+| `MCP_ADMIN_TOKEN` | Muse 管理连接器使用的长随机令牌 | 保留 |
+| `CREDENTIAL_ENCRYPTION_KEY` | 另一个 32 字节密钥，用于加密保存的凭据：64 个随机十六进制字符（0–9、a–f），私下备份 | 保留；本实例永远复用同一值 |
+| `MUSE_SDK_TOKEN` | 来自 [gadgets.muse.ai](https://gadgets.muse.ai/settings/sdk-tokens) 的 Gadget SDK 令牌（主账号） | 浏览器授权及之后的令牌刷新 |
 
-**2. 连接 Muse。** 在 Muse 的 **Settings → Connectors** 中添加一个自定义连接器。在已部署 Worker 的 URL 后加上 `/mcp`，选择 Bearer 身份验证，将 `MCP_ADMIN_TOKEN` 填入令牌栏。[Muse 连接器指南](https://www.meta.com/en-gb/help/superintelligence/1687253048996149/)
+```sh
+cp .env.example .env
+chmod 600 .env
+# 编辑 .env 后：
+npm start            # node --env-file=.env dist/node-server.js
+```
 
-**3. 在接收通知的 Muse 侧边对话中请求 MuseKnock 浏览器设置链接。** Muse 将该对话的会话 ID 作为必填的 `sessionId` 参数传给 `create_browser_setup_link`。若 Muse 无法取得 ID，请提供侧边对话的网址。认证成功后，Worker 会验证并注册该对话，然后发送完成通知。链接有效期十分钟且只能使用一次。打开后输入 Muse 邮箱或电话号码，并完成密码和验证码步骤。Worker 申请 Gadget 凭据并加密保存刷新令牌。若对话自动注册失败，请在第 4 步手动注册。若要重新认证已配对的 Worker，请先按下方步骤重置，再申请新链接。
+服务器只读取进程环境变量；`.env` 由启动命令中 Node 的 `--env-file` 加载，不会自动加载。默认监听 `127.0.0.1:8787`（可用 `HOST` / `PORT` 修改），数据保存在 `./museknock.db`（可用 `MUSEKNOCK_DB` 修改）。请用设备的服务管理器（systemd、launchd、Termux services 等）常驻运行，使其随设备重启而启动。修改 `.env` 后重启生效。
+
+**3. 决定外部如何访问。** 初始状态下设备外部无法连接：Discord/Bluesky 轮询和向 Muse 投递都不需要入站访问。以下任一用途都需要一个可达的 HTTPS 入口，也就是把流量转发到 `127.0.0.1:8787` 的你自己的隧道或反向代理（例如 Tailscale Funnel、Cloudflare Tunnel，或你管理的任意 HTTPS 反向代理）：
+
+- 在 Muse 中注册管理连接器（Muse 从外部连接 `<实例地址>/mcp`），
+- 打开浏览器设置/配置链接（链接根据 MCP 调用到达的 origin 生成，并使用 `Secure` cookie），
+- 接收 Slack、LINE、GitHub 等下述服务的 Webhook。
+
+下文用 `https://museknock.example.com` 表示这个公开实例地址。服务器从 `X-Forwarded-Proto` / `X-Forwarded-Host` 恢复公开 origin，请确保隧道或代理会设置这两个头。不要在没有 TLS 的情况下直接公开端口，并妥善保管管理令牌：即使能到达 `/mcp`，也需要有效的 Bearer 令牌，未授权请求会得到 `401`。
+
+**4. 连接 Muse。** 在 Muse 的 **Settings → Connectors** 中添加一个自定义连接器。地址填 `https://museknock.example.com/mcp`，选择 Bearer 认证，在令牌栏填入 `MCP_ADMIN_TOKEN`。[Muse 连接器指南](https://www.meta.com/en-gb/help/superintelligence/1687253048996149/)
+
+**5. 在浏览器中授权账号。** 在希望接收通知的侧边对话中，请 Muse 生成 MuseKnock 浏览器设置链接。Muse 会把该对话的会话 ID 作为必填参数 `sessionId` 传给 `create_browser_setup_link`。如果 Muse 拿不到 ID，请提供侧边对话的 URL。一次性 URL 有效期为十分钟。打开它，输入 Muse 邮箱或手机号并按提示操作：当 Muse 发送一次性验证码时优先使用验证码（通过 Google 登录的账号可能没有 Muse 密码），也可以改用密码。成功后，实例会签发 Gadget 凭据、加密保存刷新令牌、把该对话注册为目标，并发送一条完成通知。如果自动注册对话失败，请在第 6 步手动注册。
 
 <details>
-<summary>仅重新授权时使用：重置已保存的配对</summary>
+<summary>仅重新授权时：重置主账号保存的配对</summary>
 
-要清除已保存的 Gadget 配对并重新设置，请在本地终端运行以下命令，并在提示时输入 Muse 管理连接器使用的同一个 `MCP_ADMIN_TOKEN`：
+要清除主账号保存的 Gadget 配对并重新设置，请对你的实例运行以下命令。提示时输入 Muse 管理连接器使用的同一个 `MCP_ADMIN_TOKEN`：
 
 ```sh
 printf 'MCP_ADMIN_TOKEN: '
 read -rs MUSEKNOCK_ADMIN_TOKEN
 printf '\n'
 if [ -z "$MUSEKNOCK_ADMIN_TOKEN" ]; then
-  printf '管理令牌为空。\n' >&2
+  printf 'Admin token is empty.\n' >&2
 else
 curl --fail-with-body --silent --show-error \
-  -X POST 'https://YOUR-WORKER.workers.dev/v1/setup/reset' \
+  -X POST 'https://museknock.example.com/v1/setup/reset' \
   -H "Authorization: Bearer ${MUSEKNOCK_ADMIN_TOKEN}"
 fi
 unset MUSEKNOCK_ADMIN_TOKEN
 ```
 
-成功时返回无正文的 `204`，不会生成链接。待发送通知会停止，原通知目标也会清除。请 Muse 生成新链接；认证成功后会注册通过 `sessionId` 提供的对话。不要把管理令牌放进 URL 或聊天。
+重置成功返回空的 `204`，不签发链接。主账号的待发通知会停止，之前的目标会被清除；其他账号不受影响。请 Muse 生成新的设置链接；授权后会注册 `sessionId` 传入的对话。不要把管理令牌写进 URL 或聊天。
 
 </details>
 
-此浏览器流程使用 Muse 的非公开认证 API。如果 Muse 更改接口或要求额外的账户验证，请使用[蓝牙授权步骤](docs/operations.zh-CN.md#首次授权设备)。Worker 通过 HTTPS 将密码和验证码发送给 Muse，但不持久保存。拿到设置链接的人在有效期内可以使用它，请勿分享。
+此浏览器流程使用 Muse 的私有认证 API。如果 Muse 修改了它或要求额外账号检查，请使用 [Bluetooth 授权流程](docs/operations.zh-CN.md#首次授权设备)。实例通过 HTTPS 把密码和验证码发送给 Muse，不会保存。设置链接在有效期内任何人都能使用，请保密。如果验证码已被接受后流程中途失败，请重新索取设置链接，不要重复输入同一验证码。
 
-**4. 注册对话并测试投递。** 在浏览器中更改配置。
+**6. 注册对话并测试。** 请 Muse 生成设置链接，然后在浏览器中修改配置。
 
-1. “检查我的 MuseKnock 配置。” `get_setup_status` 检查 Worker 中的配置。下面的测试消息用于验证实际投递。
-2. 若自动注册失败，请让 Muse “生成 MuseKnock 设置链接”。打开链接，将 `已有会话ID` 注册为“构建通知”并选为目标。链接只能使用一次，浏览器设置会话在十分钟后过期。请勿分享链接。MuseKnock 会先确认对话存在，再保存目标。[Gadget SDK 侧边对话说明](https://github.com/facebookincubator/muse-gadget-sdk/blob/e17081a45941415d483642dbe21c2a2e6ef85a13/linux/README.md)
-3. “发送一条测试通知并检查回执。”Muse 使用新的 UUID 作为 `requestId` 调用 `send_test_notification`，然后用返回的回执 ID 调用 `get_delivery_status`。当状态为 `sent` 时，打开所选对话查看消息。重试同一次测试时，请使用相同的请求 ID。
+1. “检查我的 MuseKnock 配置。”`get_setup_status` 会检查本地设置，包括每个账号的摘要。投递情况用下面的测试消息确认。
+2. 如果自动注册失败，请 Muse “创建 MuseKnock 设置链接”。打开链接，把 `YOUR-EXISTING-SESSION-ID` 注册为 `builds` 并选中。一次性链接打开的浏览器会话十分钟后过期。MuseKnock 保存前会向 Muse 验证该对话存在。请保密链接。[Gadget SDK 侧边对话](https://github.com/facebookincubator/muse-gadget-sdk/blob/e17081a45941415d483642dbe21c2a2e6ef85a13/linux/README.md)
+3. “发送一条测试通知并检查回执。”Muse 用新的 UUID 作为 `requestId` 调用 `send_test_notification`，再用返回的回执 ID 调用 `get_delivery_status`。状态为 `sent` 时查看所选对话。重试同一测试时复用同一 request ID。
 
-**5. 连接事件来源。** 如需接入 Slack、LINE、Twilio、Telegram、企业微信、GitHub 或 X，请参阅[直接连接服务](#直接连接服务)。Bluesky 和 Discord 的设置见[连接 Bluesky](#连接-bluesky)和[连接 Discord](#连接-discord)。支持自定义 Bearer 请求头的服务可以使用下面的通用 Webhook。
+**7. 连接事件来源。** Slack、LINE、Twilio、Telegram、WeCom、GitHub、X 见[直接连接服务](#直接连接服务)；Bluesky 和 Discord 见[连接 Bluesky](#连接-bluesky)与[连接 Discord](#连接-discord)。轮询型来源不需要公开入口，Webhook 型需要。支持自定义 Bearer 头的发送方可以使用下面的通用 Webhook。
 
-如需使用通用 Webhook，请先在 Worker 的 Secret 中添加独立的随机令牌 `HOOK_TOKEN`。如需只读 MCP 连接器，再添加 `MCP_TOKEN`。每种用途应使用不同的令牌。
+使用通用 Webhook 前，先在 `.env` 中添加另一个随机 `HOOK_TOKEN` 并重启。只读 MCP 连接器使用另一个可选值 `MCP_TOKEN`。每个角色使用不同的令牌。
 
-在发送服务的 Webhook 设置中，将请求设为发往同一 Worker 的 `/v1/hooks/custom` 的 `POST`，添加 `Authorization: Bearer YOUR_HOOK_TOKEN` 和 `Content-Type: application/json`。发送 `{"message":"构建完成"}` 等正文后会收到回执 ID。可在 Muse 中查看投递状态；暂停来源或筛选事件类型请使用设置链接打开浏览器页面。
+在发送服务中配置向实例地址发送 `POST /v1/hooks/custom`，带 `Authorization: Bearer YOUR_HOOK_TOKEN` 和 `Content-Type: application/json`。`{"message":"Build finished"}` 这样的正文会返回回执 ID。请 Muse 检查回执。要暂停来源或筛选事件类型，请索取设置链接并使用浏览器页面。
+
+## 多个 Muse 账号
+
+一个实例服务所有账号；没有固定上限，也没有每个账号单独的端口或进程。账号是 `.env` 中的标签：
+
+```ini
+MUSE_ACCOUNTS=label1,label2,label3
+MUSE_SDK_TOKEN=<主账号令牌>
+MUSE_SDK_TOKEN_LABEL2=<第二个账号令牌>
+MUSE_SDK_TOKEN_LABEL3=<第三个账号令牌>
+```
+
+第一个标签是主账号，使用 `MUSE_SDK_TOKEN`；每个附加账号使用 `MUSE_SDK_TOKEN_<LABEL>`（标签大写，`-` 换成 `_`）。标签以小写字母开头，可包含小写字母、数字、`_` 和 `-`（最长 32 个字符）。未设置 `MUSE_ACCOUNTS` 时，单个账号的标签为 `default`。
+
+添加账号的方法：把标签追加到 `MUSE_ACCOUNTS`，加入其 SDK 令牌，重启实例，然后在该账号的目标侧边对话中请 Muse 生成 `account` 为新标签的浏览器设置链接。已有配对和目标都会保留；添加账号不会替换其他账号。重新授权单个账号也不影响其他账号。
+
+投递默认 fan-out：每条被接受的通知会按已配置账号各排队一份，发送到各账号当前选中的侧边对话；单个账号失败或被拒不会阻止其他账号。接受 `account` 参数的 MCP 工具（`create_browser_setup_link`、`begin_muse_pairing`、`list_side_chats`）作用于该账号；`send_test_notification` 省略 `account` 时测试所有账号，指定时只测试该账号。浏览器设置页面管理主账号的对话和共享的来源规则；附加账号的目标是其浏览器设置时注册的对话。
 
 ## 直接连接服务
 
-在 Cloudflare 中打开 Worker，进入 **Settings → Variables and Secrets**，按需将下表中的值添加为 Secret 并部署更改。将相应路径附加到 Worker 的公开 HTTPS 地址，得到要注册的完整 URL。各服务使用自身的认证机制，`HOOK_TOKEN` 仅供 `/v1/hooks/custom` 使用。
+把服务的值加入 `.env`，重启实例，并把下面的路径注册到你的公开 HTTPS 实例地址。每个端点使用服务自身的认证。`HOOK_TOKEN` 只用于 `/v1/hooks/custom`。
 
-| 服务 | Worker Secret | 注册 URL 并验证投递 |
+| 服务 | `.env` 值 | 注册 URL 并检查投递 |
 | --- | --- | --- |
-| Slack Events API | 将 **Basic Information → App Credentials** 中的 Signing Secret 保存为 `SLACK_SIGNING_SECRET` | 启用 **Event Subscriptions**，将 `/v1/hooks/slack` 注册为 Request URL。显示 **Verified** 后，订阅 `app_mention` 等机器人事件，授权所需权限并安装或重新安装应用。将机器人邀请到频道并 @ 它。长消息会以摘录形式投递，并保留事件中提供的频道和消息时间戳。订阅对应频道的消息事件后，Worker 收到删除通知就会清除待投递的原文。消息表情回应会保留目标频道和消息时间戳。 [Slack URL 设置](https://docs.slack.dev/apis/events-api/using-http-request-urls/) |
-| LINE Messaging API | 将频道 **Basic settings** 中的 Channel secret 保存为 `LINE_CHANNEL_SECRET` | 在 **Messaging API** 中将 Webhook URL 设为 `/v1/hooks/line`，点击 **Verify**，启用 **Use webhook**，并按需开启 **Webhook redelivery** 以便在接收失败时重试，然后向官方账号发送消息。验证请求带有签名和空事件列表，不会生成通知。如果 LINE 在投递开始前撤回消息，Worker 会清除队列中的正文。撤回记录保留七天，即使撤回事件先于原消息到达也能生效。 [LINE 连接验证](https://developers.line.biz/en/docs/messaging-api/verify-webhook-url/) |
-| Twilio 入站短信和彩信 | 将号码所属账号的 Primary Auth Token 保存为 `TWILIO_AUTH_TOKEN` | 在 **Active Numbers** 中打开该号码的消息设置。在 **A message comes in → Webhook → HTTP POST** 中准确填写以 `/v1/hooks/twilio` 结尾的公开 URL 并保存。向号码发送短信进行验证。Worker 返回空的 TwiML，不会自动回复短信。[Twilio 入站 Webhook](https://www.twilio.com/docs/messaging/guides/webhook-request) |
-| 企业微信自建应用 | 将 **我的企业** 中的企业 ID 保存为 `WECOM_CORP_ID`，将回调的 Token、EncodingAESKey 分别保存为 `WECOM_TOKEN`、`WECOM_ENCODING_AES_KEY` | 在 **应用管理 → 自建 → 接收消息 → 设置 API 接收** 中填入 `/v1/hooks/wecom` 和相同的 Token、EncodingAESKey。如果后台要求主体相关的备案域名，请为 Worker 配置相应的自定义域名。保存时会自动验证加密回调 URL，然后给应用发送消息。[企业微信回调配置](https://developer.work.weixin.qq.com/document/path/90930) |
+| Slack Events API | **Basic Information → App Credentials** 中的 `SLACK_SIGNING_SECRET` | 打开 **Event Subscriptions**，把 `/v1/hooks/slack` 填为 Request URL 并等待 **Verified**。订阅 `app_mention` 等 bot 事件，批准所需权限并安装或重新安装应用。邀请它进频道并 @ 它。长消息会以摘录形式投递，并在可用时附带频道和消息时间戳。订阅相关消息事件可在 Slack 报告删除时撤回已排队的文本。消息反应包含目标频道和时间戳。[Slack request URLs](https://docs.slack.dev/apis/events-api/using-http-request-urls/) |
+| LINE Messaging API | 频道 **Basic settings** 中的 `LINE_CHANNEL_SECRET` | 在 **Messaging API** 中把 Webhook URL 设为 `/v1/hooks/line`，点击 **Verify** 并启用 **Use webhook**。启用 **Webhook redelivery** 以重试失败请求。给官方账号发一条消息。带签名的验证请求事件列表为空，不会产生通知。如果 LINE 在投递开始前撤回消息，实例会删除已排队的文本。撤回记录保留七天，包括在原消息之前到达的取消。[LINE webhook verification](https://developers.line.biz/en/docs/messaging-api/verify-webhook-url/) |
+| Twilio 入站 SMS/MMS | `TWILIO_AUTH_TOKEN`，即拥有该号码的账号的主 Auth Token | 在 **Active Numbers** 中打开该号码的消息配置。把 **A message comes in → Webhook → HTTP POST** 设为以 `/v1/hooks/twilio` 结尾的准确公开 URL 并保存。给该号码发一条短信。实例返回空 TwiML，发送者不会收到自动回复。[Twilio incoming messages](https://www.twilio.com/docs/messaging/guides/webhook-request) |
+| WeCom（企业微信）内部应用 | **My Enterprise** 中的 `WECOM_CORP_ID`，以及应用回调的 `WECOM_TOKEN` 和 `WECOM_ENCODING_AES_KEY` | 在**应用管理 → 自建 → 接收消息 → 设置 API 接收**中填入 `/v1/hooks/wecom` 及匹配的 Token 和 EncodingAESKey。如果控制台要求组织注册域名，请为隧道或代理使用匹配的域名。保存以验证加密 URL 挑战，然后给应用发一条消息。[WeCom 回调](https://developer.work.weixin.qq.com/document/path/90930) |
 
-**Telegram Bot API**。通过 @BotFather 创建机器人，另行生成由字母、数字、下划线或连字符组成的随机值（1 至 256 个字符），并将其保存为 Cloudflare 的 `TELEGRAM_WEBHOOK_SECRET`。使用 HTTPS 客户端按下例调用 `setWebhook`。在 shell 示例中，`BOT_TOKEN` 是 BotFather 提供的令牌，`WORKER_URL` 是末尾不带斜杠的 Worker 地址。机器人令牌仅用于访问 Telegram API。注册后会替换该机器人现有的 Webhook URL。[Telegram Webhook 设置](https://core.telegram.org/bots/api#setwebhook)
+**Telegram Bot API。** 用 @BotFather 创建 bot。生成另一个由字母、数字、下划线或连字符组成的随机密钥（1–256 个字符），保存为 `.env` 中的 `TELEGRAM_WEBHOOK_SECRET` 并重启。在 HTTPS 客户端中用下面的值调用 `setWebhook`。Shell 示例中，`BOT_TOKEN` 填 BotFather 令牌，`INSTANCE_URL` 填不带尾斜杠的公开实例 origin。bot 令牌仅在调用 Telegram 时需要。注册 URL 会替换该 bot 当前的 webhook。[Telegram webhook 设置](https://core.telegram.org/bots/api#setwebhook)
 
 ```sh
 curl --fail-with-body -X POST "https://api.telegram.org/bot${BOT_TOKEN}/setWebhook" \
-  --data-urlencode "url=${WORKER_URL}/v1/hooks/telegram" \
+  --data-urlencode "url=${INSTANCE_URL}/v1/hooks/telegram" \
   --data-urlencode "secret_token=${TELEGRAM_WEBHOOK_SECRET}" \
   --data-urlencode 'allowed_updates=["message","edited_message","channel_post","edited_channel_post"]'
 curl --fail-with-body "https://api.telegram.org/bot${BOT_TOKEN}/getWebhookInfo"
 ```
 
-通过 `getWebhookInfo` 确认返回的 URL，然后在与机器人的私聊中发送消息。MuseKnock 接收消息、频道帖子及其编辑，并转发其中的文本或媒体说明。消息出现在选定的 Muse 侧边对话中即表示投递成功。任何能给该机器人发消息的人都能触发通知。
+确认 `getWebhookInfo` 返回你的 URL，然后打开与 bot 的私聊并发送消息。MuseKnock 会转发消息、频道帖子及其编辑，包括文本或说明（如果有）。在所选 Muse 对话中确认投递。任何能给 bot 发消息的人都能触发通知。
 
 ### GitHub 仓库事件
 
-1. 生成随机密钥，保存到 Worker 的 `GITHUB_WEBHOOK_SECRET`。在目标仓库打开 **Settings → Webhooks → Add webhook**，将 Payload URL 设为 `https://YOUR-WORKER/v1/hooks/github`，Content type 选 `application/json`，在 Secret 中填入相同密钥，并启用 SSL 验证。
-2. 在 **Let me select individual events** 中按需选择 `push`、`issues`、`pull_request`、`release` 和 `workflow_run`，然后启用 Webhook。Worker 验证 GitHub 的 SHA-256 签名。首次 `ping` 仅用于确认连接，触发所选事件后即可在对话中看到摘要。[创建仓库 Webhook](https://docs.github.com/zh/webhooks/using-webhooks/creating-webhooks)
-3. 如果通知未送达，请检查 **Recent Deliveries**。GitHub 不会自动重试失败的投递。Worker 每次最多接收 512 KiB，每个来源每分钟最多接收 10 个新事件。遇到 `429` 时，等待一分钟后点击 **Redeliver**。七天内重复投递相同正文只会产生一条通知。[处理失败的投递](https://docs.github.com/zh/webhooks/testing-and-troubleshooting-webhooks/handling-failed-webhook-deliveries)
+1. 生成随机密钥，保存为 `.env` 中的 `GITHUB_WEBHOOK_SECRET` 并重启。在仓库中打开 **Settings → Webhooks → Add webhook**。Payload URL 填 `https://museknock.example.com/v1/hooks/github`，选择 `application/json`，填入相同密钥，并保持 SSL 验证开启。
+2. 在 **Let me select individual events** 中从 `push`、`issues`、`pull_request`、`release`、`workflow_run` 中选择。启用该 hook。实例会验证 GitHub 的 SHA-256 签名，并确认初始 `ping` 而不向 Muse 发消息。触发一个所选事件，在对话中查看摘要。[创建仓库 webhook](https://docs.github.com/en/webhooks/using-webhooks/creating-webhooks)
+3. 如果事件缺失，查看 **Recent Deliveries**。GitHub 不会自动重试失败。实例每个请求最多接受 512 KiB，每个来源每分钟最多 10 个新事件。收到 `429` 后等待一分钟再点击 **Redeliver**。相同正文的重复投递在七天内只计一次。[失败的 webhook 投递](https://docs.github.com/en/webhooks/testing-and-troubleshooting-webhooks/handling-failed-webhook-deliveries)
 
 ### X 公开帖子
 
-要转发 iPhone 上收到的 X 通知，请参阅[快捷指令使用案例](docs/recipes/x-notifications.zh-CN.md)。
+想转发 iPhone 上已有的 X 通知？见 [iOS 快捷指令案例](docs/recipes/x-notifications.zh-CN.md)。
 
-准备一个已获批准且可以使用 X Activity API 的开发者应用，将其 OAuth 2.0 **Client Secret** 保存为 Worker 的 `X_OAUTH2_CLIENT_SECRET`。Worker 用它响应注册时的验证请求（CRC）并验证投递签名。X 按实际投递的帖子事件收费，包括删除事件。[X Activity API](https://docs.x.com/x-api/activity/introduction)
+使用有权访问 X Activity API 的已批准 X 开发者应用。把其 OAuth 2.0 **client secret** 保存为 `.env` 中的 `X_OAUTH2_CLIENT_SECRET` 并重启。实例用该密钥处理注册挑战（CRC）并验证签名投递。X 对每个投递的 Post 事件收费，包括删除。[X Activity API](https://docs.x.com/x-api/activity/introduction)
 
-使用应用级 Bearer Token 调用以下两个 X API。请求头使用 `Authorization: Bearer YOUR_APP_BEARER_TOKEN` 和 `Content-Type: application/json`。
+下面两个 X API 调用使用 app-only Bearer Token。以 `Authorization: Bearer YOUR_APP_BEARER_TOKEN` 和 `Content-Type: application/json` 发送 JSON。
 
-1. 向 `POST https://api.x.com/2/webhooks` 发送 `{"url":"https://YOUR-WORKER/v1/hooks/x"}`。X 验证 URL 后，从响应中复制 Webhook ID。[注册 Webhook](https://docs.x.com/x-api/webhooks/quickstart)
-2. 向 `POST https://api.x.com/2/activity/subscriptions` 发送 `{"event_type":"post.create","filter":{"user_id":"NUMERIC_X_USER_ID"},"webhook_id":"WEBHOOK_ID"}`。如需接收删除通知，再用 `post.delete` 创建一条订阅。[订阅事件](https://docs.x.com/x-api/activity/quickstart)
+1. 发送 `POST https://api.x.com/2/webhooks`，正文 `{"url":"https://museknock.example.com/v1/hooks/x"}`。X 验证 URL 后，从响应复制 webhook ID。[Webhook 注册](https://docs.x.com/x-api/webhooks/quickstart)
+2. 发送 `POST https://api.x.com/2/activity/subscriptions`，正文 `{"event_type":"post.create","filter":{"user_id":"NUMERIC_X_USER_ID"},"webhook_id":"WEBHOOK_ID"}`。如需同时接收删除，再创建一个 `post.delete` 订阅。[Activity 订阅](https://docs.x.com/x-api/activity/quickstart)
 
-在订阅的公开账号发布帖子，确认消息已送达侧边对话。对于新帖子，MuseKnock 转发帖子 ID、URL 和正文的前 4,000 个字符。MCP 的筛选类型为 `post_create` 和 `post_delete`。七天内重复投递同一 X 事件 ID 只会产生一条通知。Worker 收到删除事件时会丢弃仍在排队的原帖正文。如果删除事件先到，Worker 会保留该记录七天，以阻止之后到达的原帖进入投递流程。
+在订阅的公开账号发帖以检查投递。MuseKnock 转发新帖的 Post ID、URL 和最多 4,000 个字符的文本。MCP 筛选使用 `post_create` 和 `post_delete`。相同 X 事件 ID 的重复投递在七天内只计一次。如果原帖排队时实例收到删除，会丢弃已排队文本。删除先于帖子到达时也会记住七天。
 
 ## 连接 Bluesky
 
-选好 Muse 目标对话后，打开 Worker 的 **Settings → Variables and Secrets**。按需启用下列一种或两种来源并部署更改。Worker 每五分钟读取一次官方 API。
+选择 Muse 对话后，在 `.env` 中启用以下任一或两个来源并重启。实例每五分钟读取官方 API；不需要公开入口。
 
-| 接收内容 | Worker 设置 | Muse 中的来源名称 |
+| 接收内容 | `.env` 设置 | Muse 中的来源 |
 | --- | --- | --- |
-| 指定账号的新公开帖子和回复 | 将该账号的 DID 填入 `BLUESKY_DID`。在[查询个人资料](https://public.api.bsky.app/xrpc/app.bsky.actor.getProfile?actor=bsky.app)的 URL 中将末尾的 `bsky.app` 替换为目标账号的用户名，复制结果中的 `did`。无需登录。 | `bluesky` |
-| 自己在 Bluesky 托管的账号收到的提及、点赞、关注等通知 | 将自己的用户名填入 `BLUESKY_IDENTIFIER`。生成一个不允许访问私信的专用应用密码，并保存为 Worker Secret `BLUESKY_APP_PASSWORD`。[创建应用密码](https://bsky.app/settings/app-passwords) | `bluesky-notifications` |
+| 某账号的新公开帖子和回复 | 把 `BLUESKY_DID` 设为其 DID。查找方法：在[个人资料查询](https://public.api.bsky.app/xrpc/app.bsky.actor.getProfile?actor=bsky.app)中把 `bsky.app` 换成该账号的 handle，复制 `did`。无需登录。 | `bluesky` |
+| 你自己 Bluesky 托管账号的通知，包括提及、点赞和关注 | 把 `BLUESKY_IDENTIFIER` 设为你的 handle。生成一个禁用私信权限的专用应用密码，保存为 `BLUESKY_APP_PASSWORD`。[Bluesky 应用密码](https://bsky.app/settings/app-passwords) | `bluesky-notifications` |
 
-每个账号首次成功获取数据时只记录起点。此后发布新帖或让其他账号提及你，下一次轮询后在所选 Muse 侧边对话中确认。每次轮询每个来源最多读取十条，积压的内容会在后续轮询中继续读取。读取通知不会修改其在 Bluesky 的已读状态。[公开帖子 API](https://github.com/bluesky-social/bsky/blob/main/lexicons/app/bsky/feed/getAuthorFeed.json) · [账号通知 API](https://github.com/bluesky-social/bsky/blob/main/lexicons/app/bsky/notification/listNotifications.json)
+每个账号第一次成功轮询会确立起始位置。测试投递时，等该轮询完成后发布新帖或请人提及你的账号，在下一次轮询后查看所选侧边对话。每个来源每次轮询最多读取十条，积压会在后续运行中继续。读取通知不会改变其已读状态。[Author feed](https://github.com/bluesky-social/bsky/blob/main/lexicons/app/bsky/feed/getAuthorFeed.json) · [Account notifications](https://github.com/bluesky-social/bsky/blob/main/lexicons/app/bsky/notification/listNotifications.json)
 
 ## 连接 Discord
 
-Worker 每五分钟检查一个 Discord 服务器文字频道。首次检查仅记录最新消息的位置，之后每次按时间顺序读取最多十条新消息。普通消息和回复会被转发到 Muse，内容包括作者、正文前 2,000 个字符，以及附件名称、大小和文件类型。 对于转发的消息，通知还包含转发原文和附件信息。
+实例每五分钟检查一个 Discord 服务器文本频道。第一次成功检查时从最新消息开始，因此不会重播已有历史。之后每次按时间顺序最多读取十条新消息。普通消息和回复会连同作者、正文前 2,000 个字符、附件名称/大小/媒体类型一起出现在 Muse 中。转发消息还会包含原文和附件元数据。不需要公开入口。默认每条消息 fan-out 到所有已配置账号；只路由到负责账号、排除共享 bot 自己帖子的功能尚未实现，请选择可接受这一点的频道。
 
-1. 在 Discord Developer Portal 创建应用，打开 **Bot**，启用 **Message Content Intent**。已验证的应用需要申请该权限。复制机器人令牌，在 Worker 中将其保存为 Secret `DISCORD_BOT_TOKEN`。[访问消息内容](https://docs.discord.com/developers/events/gateway#message-content-intent)
-2. 在 **Installation → Guild Install** 中选择 `bot` 权限范围，通过安装链接将机器人添加到服务器。在目标频道为机器人授予 **查看频道** 和 **读取消息历史记录** 权限。成员在该频道发布的消息将转发到所选 Muse 对话。[安装 Discord 应用](https://docs.discord.com/developers/resources/application#installation-context) · [频道消息权限](https://docs.discord.com/developers/resources/message#get-channel-messages)
-3. 在 Discord 的 **用户设置 → 高级 → 开发者模式** 中启用开发者模式。右键点击目标频道并选择 **复制频道 ID**，将该值保存为 Worker 的 `DISCORD_CHANNEL_ID` 并部署。首次定时检查完成后，在频道中发送一条消息，下一次检查后打开 Muse 确认投递。MCP 的来源名称为 `discord`，事件类型为 `message`。切换频道后，Worker 会从新频道的最新消息开始。
+1. 在 Discord Developer Portal 创建应用。打开 **Bot**，启用 **Message Content Intent** 并复制 bot 令牌。已验证应用需要为此 intent 获得批准。把令牌保存为 `.env` 中的 `DISCORD_BOT_TOKEN`。[Discord 消息内容访问](https://docs.discord.com/developers/events/gateway#message-content-intent)
+2. 在 **Installation** 中配置带 `bot` scope 的 **Guild Install**。打开安装链接把 bot 加入服务器，在所选频道的权限中授予 bot **View Channel** 和 **Read Message History**。在那里 bot 能读到消息的任何人都能在所选 Muse 对话中触发通知。[Discord 安装指南](https://docs.discord.com/developers/resources/application#installation-context) · [频道历史权限](https://docs.discord.com/developers/resources/message#get-channel-messages)
+3. 在 Discord 中启用 **User Settings → Advanced → Developer Mode**。右键频道选择 **Copy Channel ID**，把复制的 ID 设为 `.env` 中的 `DISCORD_CHANNEL_ID`（两个值都必填），重启实例并等待第一次轮询。发送一条消息，在下一次运行后查看 Muse。MCP 来源是 `discord`，事件类型是 `message`。更改频道 ID 会确立新的基线。
 
 ## 可选的投递熔断器
 
-要限制所有 Webhook、轮询和 MCP 测试消息的发送尝试总数，在 Worker 设置中添加 **Text 类型**的变量 `CIRCUIT_BREAKER`。
+要限制所有 webhook、轮询和 MCP 测试发送的自动发帖总量，把 `.env` 中的 `CIRCUIT_BREAKER` 设为 JSON 值并重启。例如：
 
-```json
-{"enabled":true,"maxAttempts":100,"maxAttemptsPerSource":50,"suppressReturns":true}
+```ini
+CIRCUIT_BREAKER={"enabled":true,"maxAttempts":100,"maxAttemptsPerSource":50,"suppressReturns":true}
 ```
 
-- `maxAttemptsPerSource` 限制每个来源在两次人工恢复之间的发送尝试次数。默认值为 `maxAttempts` 的一半，向下取整，最少为 1 次。在上例中，Discord 开始第 50 次尝试后，Worker 会停止投递排队中和新到达的 Discord 通知。其他来源仍可使用剩余的全局额度。要给其他来源留下额度，请设置小于全局上限的正整数。两个上限相等时，单个来源就能用尽全局额度。
-- `maxAttempts` 限制所有来源的尝试总数，默认为 100 次。每次尝试（包括重试）都会消耗一次来源额度和一次全局额度。最后一次全局尝试开始时，Worker 会停止投递所有来源排队中和新到达的通知。两项上限的修改都在下次恢复时生效。
-- 启用 `suppressReturns`（默认）时，中继可以通过 `/v1/hooks/custom` 的 `X-MuseKnock-Parent` 请求头传回原始回执 ID。识别出的回传不会消耗额度。没有该请求头的来源仍受总额度限制。
-- 省略此变量或设置 `{"enabled":false}` 即可卸载中间件。重新启用时沿用已保存的额度。配置无效时，Worker 暂停投递和轮询，保留队列中的通知，并对新通知返回 HTTP 503。修正配置后恢复投递。通过只读 MCP 工具 `get_delivery_breaker` 可查看剩余的全局额度（`remaining`）以及各来源已使用的次数（`sourceAttempts`）。
+- `maxAttemptsPerSource` 限制单个来源在两次重置之间可用的尝试次数。默认是 `maxAttempts` 的一半（向下取整，最小 1）。示例中，Discord 开始第 50 次尝试后，实例会抑制待发和新的 Discord 通知。其他来源仍可使用剩余的全局预算。选择小于全局上限的正整数可为其他来源留容量；上限相等则单个来源可用完整预算。
+- `maxAttempts` 限制所有来源的总尝试次数（默认 100）。每次尝试（包括重试）都计入两个上限。全局最后一次尝试开始后，实例会抑制所有来源的待发和新通知。任一上限的修改在下一次重置时生效。
+- 启用 `suppressReturns`（默认）时，中继可在 `/v1/hooks/custom` 的 `X-MuseKnock-Parent` 头中传入原始 MuseKnock 回执 ID。被识别的回流会被抑制且不消耗尝试。省略该头的来源仍共享总预算。
+- 省略该值或使用 `{"enabled":false}` 可停用此中间件。重新启用会恢复保存的预算。设置无效时投递和轮询会暂停，保留已排队通知，并对入站通知返回 HTTP 503，直到修正设置。用只读 MCP 工具 `get_delivery_breaker` 读取剩余全局预算（`remaining`）和每个来源已用的尝试数（`sourceAttempts`）。
 
-任一额度用尽后，先修复循环来源，再用独立的运维 MCP 客户端连接 `/mcp`。为该连接配置单独的 Worker Secret `MCP_RECOVERY_TOKEN`，请勿将它交给 Muse。通过 `get_delivery_breaker` 读取当前代次，然后以此数值作为 `expectedGeneration` 调用 `rearm_delivery_breaker`。待正在发送的请求结束后，恢复操作会重置全局额度和所有来源的额度。已抑制的通知不会重发。
+任一上限到达后，先修复循环来源再重置预算。使用单独的、由运维者控制的 MCP 客户端，通过 `.env` 中的可选 `MCP_RECOVERY_TOKEN` 连接 `/mcp`。生成不同的令牌并保存在 Muse 之外。用 `get_delivery_breaker` 读取当前 generation，再以该数字为 `expectedGeneration` 调用 `rearm_delivery_breaker`。恢复会在进行中的尝试结束后重置全局预算和每个来源的预算。已被抑制的通知保持抑制。
 
 ## 切换目标对话
 
-请管理连接器生成设置链接，在浏览器中输入新的名称和会话 ID，然后将该对话选为通知目标。如果尚未选择目标，首次注册的对话会自动成为默认目标。切换只影响接下来收到的通知。排队或重试中的通知仍按接收时确定的目标投递。
+请管理连接器创建设置链接。打开它，注册另一个名称和会话 ID，然后把该对话选为当前目标。如果尚无目标，第一次注册会成为当前目标。切换影响新接受的通知；已排队投递和重试保留接受时的目标。设置页面管理主账号；附加账号的目标是其浏览器设置时注册的对话。
 
-使用 `MCP_TOKEN` 的只读连接器可以列出已注册的对话、查看回执。管理连接器只生成短期设置链接；配置变更在浏览器页面中完成。可选的 CLI 安装方式、Webhook 格式及投递排查方法见[运维指南](docs/operations.zh-CN.md)。
+用 `MCP_TOKEN` 配置的连接器可以列出已注册对话并检查回执。管理连接器可签发临时设置链接；配置修改在浏览器页面完成。日常运行、webhook 格式和故障排查见[运维指南](docs/operations.zh-CN.md)。
+
+## 历史
+
+旧版 MuseKnock 运行在 Cloudflare Workers 上，使用 Durable Object 队列。本 fork 已不再如此：Worker 入口点已删除，存储是本地 SQLite 文件，服务器是普通的 Node.js 进程（变更记录见 `docs/node-multi-account-2026-12-14.ja.md`，日文）。`wrangler.jsonc` 只保留为弃用说明存根。不要对本代码库使用旧的部署说明。

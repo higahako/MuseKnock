@@ -1,3 +1,4 @@
+import WebSocketImpl from 'ws'
 import type { Outcome } from '../delivery.ts'
 import { sideChatId } from '../muse-device.ts'
 import { startNoise } from './noise.ts'
@@ -228,30 +229,20 @@ async function withLink<T>(
 ): Promise<T> {
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), timeout)
-  let socket: (WebSocket & { accept(): void }) | undefined
+  let socket: WebSocketImpl | undefined
   try {
-    const url = new URL('https://' + vm.noiseHost + '/v1/noise')
-    url.searchParams.set('vm_id', vm.vmId)
-    const response = await fetch(url, {
-      headers: { Upgrade: 'websocket', Authorization: 'Bearer ' + vm.vmToken },
-      redirect: 'manual',
-      signal: controller.signal,
+    const override = process.env.MUSE_LINK_URL_OVERRIDE
+    const url = override ? new URL(override) : new URL('wss://' + vm.noiseHost + '/v1/noise')
+    if (!override) url.searchParams.set('vm_id', vm.vmId)
+    socket = new WebSocketImpl(url, { headers: { Authorization: 'Bearer ' + vm.vmToken }, signal: controller.signal } as any)
+    await new Promise<void>((resolve, reject) => {
+      socket!.once('open', resolve); socket!.once('error', reject)
+      controller.signal.addEventListener('abort', () => reject(new Error('timeout')), { once: true })
     })
-    socket = (response as Response & { webSocket?: typeof socket }).webSocket
-    if (response.status !== 101 || !socket) {
-      await response.body?.cancel()
-      throw new Error('Muse Link upgrade failed')
-    }
-    socket.accept()
-    return await run(socket, controller.signal)
+    return await run(socket as unknown as WebSocket, controller.signal)
   } finally {
-    clearTimeout(timer)
-    controller.abort()
-    try {
-      if (socket && socket.readyState < 2) socket.close(1000)
-    } catch {
-      // The peer may have closed while this Worker was finishing the receipt.
-    }
+    clearTimeout(timer); controller.abort()
+    try { if (socket && socket.readyState < 2) socket.close(1000) } catch {}
   }
 }
 

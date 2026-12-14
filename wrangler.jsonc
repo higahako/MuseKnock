@@ -1,12 +1,6 @@
-{
-  "$schema": "node_modules/wrangler/config-schema.json",
-  "name": "museknock",
-  "keep_vars": true,
-  "main": "src/index.ts",
-  "compatibility_date": "2026-11-19",
-  "triggers": { "crons": ["*/5 * * * *"] },
-  "durable_objects": {
-    "bindings": [{ "name": "INBOX", "class_name": "Inbox" }]
-  },
-  "exports": { "Inbox": { "type": "durable-object", "storage": "sqlite" } }
-}
+// Deprecated stub. MuseKnock no longer runs on Cloudflare Workers and
+// cannot be deployed with Wrangler. It runs as a Node.js process on an
+// always-on device you control; see README.md ("Quick start") and
+// docs/operations.md. This file is kept only so old checkouts and links
+// land on an explanation instead of a stale deployment configuration.
+{}

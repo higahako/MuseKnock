@@ -10,6 +10,17 @@ export const museDeviceSchema = z.object({
 })
 export type MuseDevice = z.infer<typeof museDeviceSchema>
 
+// Node ids must match museDeviceSchema (homelink-<6 hex>). The
+// instance context id does not start with hex
+// ('personal-node' produced 'homelink-person', which the schema rejects
+// after device_token/mint, discarding otherwise valid credentials).
+export function homelinkNodeId(contextId: string): string {
+  const suffix = /^[0-9a-f]{6}/.test(contextId)
+    ? contextId.slice(0, 6)
+    : createHash('sha256').update(contextId).digest('hex').slice(0, 6)
+  return 'homelink-' + suffix
+}
+
 export type MuseDeviceBindings = {
   MUSE_NODE_ID?: string
   MUSE_SDK_TOKEN?: string

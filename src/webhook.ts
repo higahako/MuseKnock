@@ -3,9 +3,9 @@ import { HTTPException } from 'hono/http-exception'
 import { identifier } from './identifiers.ts'
 import type { Inbox, MuseBindings } from './inbox.ts'
 
-export type WorkerEnv = {
+export type AppEnv = {
   Bindings: MuseBindings & {
-    INBOX: DurableObjectNamespace<Inbox>
+    INBOX: Inbox
     HOOK_TOKEN?: string
     MCP_TOKEN?: string
     MCP_ADMIN_TOKEN: string
@@ -22,8 +22,8 @@ export type WorkerEnv = {
   }
 }
 
-export function inbox(env: WorkerEnv['Bindings']) {
-  return env.INBOX.getByName('personal')
+export function inbox(env: AppEnv['Bindings']) {
+  return env.INBOX
 }
 
 async function decodeText(request: Request): Promise<string> {
@@ -44,7 +44,7 @@ async function decodeText(request: Request): Promise<string> {
   throw new HTTPException(415, { message: 'Expected JSON, text/plain or URL-encoded form' })
 }
 
-export const customWebhook: Handler<WorkerEnv> = async (c) => {
+export const customWebhook: Handler<AppEnv> = async (c) => {
   const type = c.req.header('X-Event-Type') ?? 'notification'
   const key = c.req.header('Idempotency-Key') ?? crypto.randomUUID()
   if (!identifier.test(type) || !/^[!-~]{1,128}$/.test(key)) {

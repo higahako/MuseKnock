@@ -3,7 +3,7 @@ import { HTTPException } from 'hono/http-exception'
 import { z } from 'zod'
 import { identifier } from '../identifiers.ts'
 import { parseJson, verifyHmac, type ProviderDelivery } from '../provider.ts'
-import type { WorkerEnv } from '../webhook.ts'
+import type { AppEnv } from '../webhook.ts'
 
 const repositoryEvent = z.object({
   repository: z.object({ full_name: z.string().min(1) }),
@@ -42,7 +42,7 @@ const ping = z.object({ zen: z.string() })
 
 export async function github(
   request: Request,
-  env: WorkerEnv['Bindings'],
+  env: AppEnv['Bindings'],
 ): Promise<ProviderDelivery> {
   const secret = env.GITHUB_WEBHOOK_SECRET
   if (!secret) throw new HTTPException(503, { message: 'Configure GITHUB_WEBHOOK_SECRET first' })

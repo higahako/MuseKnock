@@ -1,173 +1,210 @@
 <h1 align="center">MuseKnock</h1>
-<p align="center"><strong>Webhook 通知を Muse のサイドチャットへ</strong></p>
-
-<p align="center">
-  <a href="https://deploy.workers.cloudflare.com/?url=https://github.com/Code-Hex/MuseKnock"><img src="https://deploy.workers.cloudflare.com/button" alt="Deploy to Cloudflare"></a>
-</p>
+<p align="center"><strong>Webhook を Muse のサイドチャットへ届ける</strong></p>
 
 <p align="center"><a href="README.md">English</a> · <strong>日本語</strong> · <a href="README.zh-CN.md">简体中文</a></p>
 
-![封筒を持った X、LINE、Telegram が並ぶ前で Slack が扉をノックし、Muse が顔を出す。](assets/museknock-doorstep.webp)
+![Slack knocks on the door as X, LINE, and Telegram wait with envelopes. Muse opens the door.](assets/museknock-doorstep.webp)
 
-MuseKnock は Cloudflare Workers で Webhook を受け取り、既存の Muse サイドチャットに通知を届けます。Muse に一時的な設定リンクを発行してもらい、ブラウザで投稿先を選びます。パソコンの電源を切っても Worker が配信を続けます。
+MuseKnock は、常駐端末（余ったスマートフォン、ミニPC、自宅サーバなど）で自分で動かす小さな Node.js サーバです。Webhook を受け取り、Discord と Bluesky をポーリングし、既存の Muse サイドチャットへ通知を届けます。1つのインスタンスで複数の Muse アカウントを同時に扱えます。既定では、すべての通知が各アカウントの選択中サイドチャットへ fan-out（全員へ1件ずつ）されます。投稿先は、Muse が発行する一時的な設定リンクからブラウザで選べます。
 
-[クイックスタート](#クイックスタート) · [レシピ集](docs/recipes/README.ja.md)
+ホスト型のデプロイ先はなく、既定では公開入口もありません。サーバは `127.0.0.1:8787` のみで待ち受け、キューと暗号化した認証情報をローカルの SQLite ファイル（`node:sqlite`）に保存します。動かしている端末が起きていれば、メインのコンピュータを切っていても通知は届きます。
+
+[クイックスタート](#クイックスタート) · [レシピ集](docs/recipes/README.ja.md) · [運用ガイド](docs/operations.ja.md)
 
 ```mermaid
 flowchart LR
-    hooks["Slack · X · LINE · …"] -->|Webhook| inbox
-    feeds["Discord · Bluesky"] -->|新着| inbox
-    subgraph worker["Cloudflare Worker"]
-        cron["Cron（5分ごと）"]
+    hooks["Slack · X · LINE · …"] -->|自分のトンネル経由の Webhook| inbox
+    feeds["Discord · Bluesky"] -->|5分ごとにポーリング| inbox
+    subgraph device["自分の常駐端末（Node.js）"]
+        poll["ソース検知（5分間隔）"]
         setup["セットアップ・設定ページ"]
-        inbox["通知キュー<br/>(Durable Object)"]
+        inbox["通知キュー<br/>（SQLite ファイル）"]
     end
-    cron -->|取得| feeds
-    admin["Muse の MCP コネクタ"] -->|リンクを発行| setup
-    browser["ブラウザ"] -->|端末認証・投稿先設定| setup
-    setup -->|認証情報・投稿先を保存| inbox
-    inbox -->|"Muse Link"| chat["既存の Muse サイドチャット"]
+    poll -->|取得| feeds
+    admin["Muse MCP コネクタ"] -->|リンク発行| setup
+    browser["ブラウザ"] -->|端末認可と投稿先設定| setup
+    setup -->|認証情報と投稿先を保存| inbox
+    inbox -->|"Muse Link"| chat["既存の Muse サイドチャット<br/>（アカウントごとに1つ）"]
 ```
 
 ## クイックスタート
 
-Cloudflare コネクタを接続済みの Muse では、通知を受け取りたいサイドチャットに次の依頼を貼り付けます。
+必要なものは、Node.js 22.12 以降（キューに組み込みの `node:sqlite` を使います。Node 26 実機で確認済み）、常駐させる端末、通知を受け取りたい Muse サイドチャット、そして Muse Gadget SDK トークンです。トークンは個人の非商用利用向けです。[SDK トークンの発行](https://gadgets.muse.ai/settings/sdk-tokens) · [SDK トークンの規約](https://gadgets.muse.ai/sdk-terms)
 
-> https://github.com/Code-Hex/MuseKnock を Cloudflare コネクタでセットアップして。このチャットを通知先にしたいです。私が入力する Secret と登録が必要なコネクタを案内し、準備ができたらブラウザセットアップリンクを発行して。
+**1. インストールとビルド。**
 
-Muse はコネクタの権限で可能な範囲まで Worker の準備を進めます。手順 1・2 は、Muse から入力や操作を求められた箇所だけ行ってください。Secret は Cloudflare や Muse の指定欄に入力します。手順 3 のリンクを自分の Worker の URL で開き、本人確認を完了してください。
+```sh
+git clone <your-fork-url> museknock
+cd museknock
+npm ci
+npm run build        # src/ を dist/ へコンパイル（tsconfig.build.json）
+```
 
-ブラウザで Gadget 認証を完了できないときは、同じ Worker を [Mac と iPhone の Muse アプリで Bluetooth ペアリング](docs/operations.ja.md#初回の端末認証)できます。認証後は手順 4 で通知先を登録し、テスト通知を確認します。
+**2. `.env` を設定する。** [`.env.example`](.env.example) を `.env` にコピーし、必須の3値を入れて権限を絞ります。管理トークンと暗号鍵は別々に生成し、どちらもパスワードマネージャに保管してください。`npm run setup` を使うと `MCP_ADMIN_TOKEN` と `CREDENTIAL_ENCRYPTION_KEY`（任意の `HOOK_TOKEN`、`MCP_TOKEN` も）を `.env` に生成できます。SDK トークンは自分で追記します。
 
-Cloudflare と GitHub のアカウント、通知を受け取る Muse サイドチャット、Muse Gadget SDK トークン（`MUSE_SDK_TOKEN`）を用意します。トークンは個人・非商用利用向けです。[SDK トークンを発行する](https://gadgets.muse.ai/settings/sdk-tokens) · [利用条件](https://gadgets.muse.ai/sdk-terms)
-
-**1. Cloudflare にデプロイします。** Worker 名を選び、次の3つを Secret として入力します。管理用トークンと暗号鍵は別々に生成し、パスワードマネージャーに保管します。デプロイ先の HTTPS URL を控えます。
-
-| シークレット | 設定する値 | 必要な期間 |
+| `.env` の値 | 内容 | 必要な期間 |
 | --- | --- | --- |
-| `MCP_ADMIN_TOKEN` | Muse の管理用コネクタで使う、十分に長いランダムなトークン | 常時 |
-| `CREDENTIAL_ENCRYPTION_KEY` | 保存する認証情報を暗号化する32バイトの専用鍵。パスワードマネージャーで16進数（0〜9、a〜f）のランダムな64文字を生成し、控えを安全に保管します。 | 常時 |
-| `MUSE_SDK_TOKEN` | [gadgets.muse.ai](https://gadgets.muse.ai/settings/sdk-tokens) で発行した Gadget SDK トークン | ブラウザでの端末認証と、その後のトークン更新 |
+| `MCP_ADMIN_TOKEN` | Muse の管理コネクタ用の長いランダムトークン | 保管 |
+| `CREDENTIAL_ENCRYPTION_KEY` | 保存する認証情報を暗号化する別の32バイト鍵。64文字のランダムな16進数（0–9、a–f）を生成し、非公開でバックアップ | 保管。このインスタンスではずっと同じ値 |
+| `MUSE_SDK_TOKEN` | [gadgets.muse.ai](https://gadgets.muse.ai/settings/sdk-tokens) の Gadget SDK トークン（主アカウント） | ブラウザ認可とその後のトークン更新 |
 
-**2. Muse にコネクタを追加します。** Muse の **Settings → Connectors** でカスタムコネクタを1つ追加します。デプロイ先の URL の末尾に `/mcp` を付け、認証方式に Bearer を選び、トークン欄に `MCP_ADMIN_TOKEN` を入力します。[Muse コネクタの設定手順](https://www.meta.com/en-gb/help/superintelligence/1687253048996149/)
+```sh
+cp .env.example .env
+chmod 600 .env
+# .env を編集してから:
+npm start            # node --env-file=.env dist/node-server.js
+```
 
-**3. 通知を受け取りたい Muse サイドチャットで「このチャットを通知先にして、MuseKnock のブラウザセットアップリンクを発行して」と頼みます。** Muse はそのチャットのセッション ID を `create_browser_setup_link` の `sessionId` 引数で Worker に送ります。Muse が ID を取得できない場合は、サイドチャットの URL を伝えてください。Worker は認証完了時にチャットを確認して通知先に登録し、完了通知を送ります。リンクは10分間有効な1回限りの URL です。開いたページに Muse のメールアドレスまたは電話番号を入力し、案内されたパスワード、SMS コードなどを入力します。Worker は Gadget のトークンを発行して暗号化保存します。チャットの自動登録に失敗した場合は手順4で登録します。再設定する場合は、下のリセット手順を実行してから新しいリンクを発行します。
+サーバが読むのはプロセスの環境変数だけです。`.env` は起動コマンドの Node の `--env-file` で読み込まれ、自動では読み込まれません。既定の待ち受けは `127.0.0.1:8787`（`HOST` / `PORT` で変更可）、データは `./museknock.db`（`MUSEKNOCK_DB` で変更可）に保存されます。端末のサービス管理（systemd、launchd、Termux services など）で常駐させ、端末の再起動後も立ち上がるようにしてください。`.env` の変更は再起動で反映されます。
+
+**3. 外から届く経路を決める。** 初期状態では端末の外からは何も接続できません。Discord / Bluesky のポーリングと Muse への配送は、外部からの接続なしで動きます。次のいずれかには、到達可能な HTTPS の入口、つまり `127.0.0.1:8787` へ転送する自分のトンネルやリバースプロキシ（例: Tailscale Funnel、Cloudflare Tunnel、自分の管理する HTTPS リバースプロキシ）が必要です。
+
+- Muse に管理コネクタを登録する（Muse は外から `<インスタンスURL>/mcp` へ接続します）
+- ブラウザのセットアップ・設定リンクを開く（リンクは MCP 呼び出しが届いた origin から作られ、`Secure` クッキーを使います）
+- Slack、LINE、GitHub など下記のサービスから Webhook を受ける
+
+以下では、その公開インスタンスURLを `https://museknock.example.com` と書きます。サーバは `X-Forwarded-Proto` / `X-Forwarded-Host` から公開 origin を復元するので、トンネルやプロキシがこれらを付けるようにしてください。TLS なしでポートを直接公開せず、管理トークンは秘密にしてください。`/mcp` に到達できても有効な Bearer トークンが必要で、無認証は `401` になります。
+
+**4. Muse を接続する。** Muse の **Settings → Connectors** でカスタムコネクタを1つ追加します。URL は `https://museknock.example.com/mcp`、認証は Bearer を選び、トークン欄に `MCP_ADMIN_TOKEN` を入れます。[Muse コネクタガイド](https://www.meta.com/en-gb/help/superintelligence/1687253048996149/)
+
+**5. ブラウザでアカウントを認可する。** 通知を受け取りたいサイドチャットで、Muse に MuseKnock のブラウザセットアップリンクを依頼します。Muse はそのチャットのセッションIDを `create_browser_setup_link` の必須引数 `sessionId` として渡します。ID を取得できない場合はサイドチャットの URL を渡してください。使い捨てURLの有効期限は10分です。開いて Muse のメールアドレスか電話番号を入れ、案内に従います。Muse がワンタイムコードを送る場合はコード入力が優先されます（Google 連携アカウントには Muse パスワードが無い場合があります）。パスワード入力も代替として使えます。成功するとインスタンスが Gadget 認証情報を発行し、リフレッシュトークンを暗号化して保存し、そのチャットを投稿先として登録して、完了通知を送ります。チャットの自動登録に失敗した場合は手順6で登録します。
 
 <details>
-<summary>再設定時のみ：保存済みのペアリングをリセットする</summary>
+<summary>再認可の場合のみ: 主アカウントの保存済みペアリングをリセットする</summary>
 
-保存済みの Gadget 認証を消して最初から設定し直す場合は、手元のターミナルで次を実行します。Muse の管理コネクタに登録した `MCP_ADMIN_TOKEN` を、表示されない入力欄に入れます。トークンは URL やチャットに貼らず、`Authorization` ヘッダーで送ります。
+主アカウントの保存済み Gadget ペアリングを消してセットアップをやり直す場合は、自分のインスタンスに対して次を実行します。プロンプトには Muse 管理コネクタと同じ `MCP_ADMIN_TOKEN` を入れてください。
 
 ```sh
 printf 'MCP_ADMIN_TOKEN: '
 read -rs MUSEKNOCK_ADMIN_TOKEN
 printf '\n'
 if [ -z "$MUSEKNOCK_ADMIN_TOKEN" ]; then
-  printf '管理トークンが空です。\n' >&2
+  printf 'Admin token is empty.\n' >&2
 else
 curl --fail-with-body --silent --show-error \
-  -X POST 'https://YOUR-WORKER.workers.dev/v1/setup/reset' \
+  -X POST 'https://museknock.example.com/v1/setup/reset' \
   -H "Authorization: Bearer ${MUSEKNOCK_ADMIN_TOKEN}"
 fi
 unset MUSEKNOCK_ADMIN_TOKEN
 ```
 
-成功時は本文なしの `204` が返ります。リンクは発行されません。未配信通知は停止し、以前の投稿先も消えます。続けて Muse に新しいセットアップリンクを依頼すると、渡した `sessionId` のチャットが認証完了時に登録されます。
+リセットに成功すると空の `204` が返り、リンクは発行されません。主アカウントの未送信通知は止まり、以前の投稿先は消えます。他のアカウントには影響しません。Muse に新しいセットアップリンクを依頼してください。認可後に `sessionId` で渡したチャットが登録されます。管理トークンを URL やチャットに書かないでください。
 
 </details>
 
-このブラウザ方式は Muse の非公開認証 API を利用します。Muse の変更や追加の本人確認によって完了できない場合は、[Bluetooth を使う認証手順](docs/operations.ja.md#初回の端末認証)を使ってください。入力したパスワードと確認コードは Worker から Muse に HTTPS で送られ、Worker の保存領域には残しません。セットアップ URL は開いた人が利用できるため、他人に共有しないでください。
+このブラウザフローは Muse の非公開認証 API を使います。Muse 側の変更や追加の本人確認で使えない場合は、[Bluetooth 認可手順](docs/operations.ja.md#初回の端末認証)を使ってください。インスタンスはパスワードと確認コードを HTTPS で Muse へ送り、保存しません。セットアップリンクは期限内なら誰でも使えるので、非公開にしてください。コード受理後に途中で失敗した場合は、同じコードを入れ直さず、新しいセットアップリンクを発行してください。
 
-**4. 投稿先を登録してテストします。** 設定変更はブラウザで行います。
+**6. チャットを登録してテストする。** Muse に設定リンクを依頼し、ブラウザで設定を変更します。
 
-1. 「MuseKnock の設定を確認して」。`get_setup_status` は Worker 内の設定を確認します。実際に届くかはテスト投稿で確かめます。
-2. 通知先の自動登録に失敗した場合は、Muse に「MuseKnock の設定リンクを発行して」と頼みます。リンクを開き、`既存のセッションID` を『ビルド通知』として登録して通知先に選びます。リンクは一度使うと無効になり、ブラウザの設定セッションは10分で期限切れになります。他人に共有しないでください。MuseKnock は保存前にチャットの存在を確認します。[Gadget SDK のサイドチャット](https://github.com/facebookincubator/muse-gadget-sdk/blob/e17081a45941415d483642dbe21c2a2e6ef85a13/linux/README.md)
-3. 「テスト通知を1件送り、配信状態を確認して」。Muse は新しい UUID を `requestId` として `send_test_notification` を呼び、返った受付 ID を `get_delivery_status` に渡します。`sent` になったら選んだチャットを開きます。同じテストを再試行するときは同じリクエスト ID を使います。
+1. 「MuseKnock の設定を確認して」。`get_setup_status` がアカウント別の要約を含むローカル設定を確認します。配送の確認は下記のテスト投稿で行います。
+2. 自動登録に失敗した場合は「MuseKnock の設定リンクを作って」と依頼します。リンクを開き、`YOUR-EXISTING-SESSION-ID` を `builds` として登録して選択します。使い捨てリンクで開くブラウザセッションの有効期限は10分です。MuseKnock は保存前に Muse でチャットの存在を確認します。リンクは非公開にしてください。[Gadget SDK のサイドチャット](https://github.com/facebookincubator/muse-gadget-sdk/blob/e17081a45941415d483642dbe21c2a2e6ef85a13/linux/README.md)
+3. 「テスト通知を1件送って受信を確認して」。Muse が新しい UUID を `requestId` として `send_test_notification` を呼び、返ってきた受付IDで `get_delivery_status` を確認します。状態が `sent` なら選択中のチャットを見てください。同じテストの再試行では同じ request ID を使います。
 
-**5. 送信元サービスを接続します。** Slack、LINE、Twilio、Telegram、企業微信、GitHub、X には[サービス別の設定手順](#サービスを直接接続する)を使います。Bluesky と Discord の設定は [Bluesky を接続する](#bluesky-を接続する)と [Discord を接続する](#discord-を接続する)を参照してください。Bearer ヘッダーを指定できる送信元には、次の汎用 Webhook が使えます。
+**7. イベント送信元を接続する。** Slack、LINE、Twilio、Telegram、WeCom、GitHub、X は[サービスを直接接続する](#サービスを直接接続する)を、Bluesky と Discord は [Bluesky を接続する](#bluesky-を接続する)と [Discord を接続する](#discord-を接続する)を見てください。ポーリング型は公開入口不要、Webhook 型は必要です。カスタム Bearer ヘッダーを付けられる送信元には下記の汎用 Webhook を使います。
 
-汎用 Webhook を使う場合は、別途ランダムな `HOOK_TOKEN` を Worker の Secret に追加してください。閲覧専用の MCP コネクタを使う場合は `MCP_TOKEN` も追加します。用途ごとに別の値を使います。
+汎用 Webhook には、まず別のランダムな `HOOK_TOKEN` を `.env` に追加して再起動します。読み取り専用 MCP コネクタには別の任意値 `MCP_TOKEN` を使います。役割ごとに違うトークンにしてください。
 
-送信元の Webhook 設定で、同じ Worker の `/v1/hooks/custom` に `POST` を指定します。ヘッダーを `Authorization: Bearer YOUR_HOOK_TOKEN`、`Content-Type: application/json` とし、例えば `{"message":"ビルドが完了しました"}` を送ると受付 ID が返ります。配信状態は Muse で確認できます。通知元の停止やイベント種別の絞り込みには、設定リンクのブラウザ画面を使います。
+送信側では、インスタンスURLの `POST /v1/hooks/custom` に `Authorization: Bearer YOUR_HOOK_TOKEN` と `Content-Type: application/json` で送るよう設定します。`{"message":"Build finished"}` のような本文で受付IDが返ります。Muse に受付の確認を依頼してください。通知元の停止やイベント種別の絞り込みは、設定リンクのブラウザページで行います。
+
+## 複数の Muse アカウント
+
+1つのインスタンスが全アカウントを扱います。アカウント数の上限はなく、アカウントごとのポートやプロセスもありません。アカウントは `.env` のラベルで表します。
+
+```ini
+MUSE_ACCOUNTS=label1,label2,label3
+MUSE_SDK_TOKEN=<主アカウントのトークン>
+MUSE_SDK_TOKEN_LABEL2=<2つ目のアカウントのトークン>
+MUSE_SDK_TOKEN_LABEL3=<3つ目のアカウントのトークン>
+```
+
+先頭のラベルが主アカウントで `MUSE_SDK_TOKEN` を使い、追加分は `MUSE_SDK_TOKEN_<LABEL>`（ラベルを大文字化し、`-` は `_` に置換）を使います。ラベルは小文字で始まり、小文字・数字・`_`・`-` を使えます（最大32文字）。`MUSE_ACCOUNTS` がなければ、単一アカウントのラベルは `default` です。
+
+アカウント追加は、`MUSE_ACCOUNTS` にラベルを足し、その SDK トークンを追加してインスタンスを再起動し、そのアカウントの投稿先サイドチャットで `account` に新しいラベルを指定したブラウザセットアップリンクを Muse に依頼するだけです。既存のペアリングと投稿先は保持され、追加が他を置き換えることはありません。1アカウントの再認可も他に影響しません。
+
+配送は既定で fan-out します。受理した通知は設定済みアカウントごとに、そのアカウントの選択中サイドチャットへ1件ずつキューされ、1アカウントの失敗や拒否が他を止めることはありません。`account` 引数を持つ MCP ツール（`create_browser_setup_link`、`begin_muse_pairing`、`list_side_chats`）はそのアカウントを対象にします。`send_test_notification` は `account` 省略時に全アカウント、`account` 指定時にそのアカウントだけをテストします。ブラウザ設定ページが扱うのは主アカウントのチャットと共有の通知元ルールです。追加アカウントの投稿先はブラウザセットアップで登録されたチャットです。
 
 ## サービスを直接接続する
 
-Cloudflare で対象の Worker を開き、**Settings → Variables and Secrets** に利用するサービスの値を Secret として追加し、変更をデプロイします。登録する URL は、Worker の公開 HTTPS URL の末尾に下表のパスを付けたものです。各サービスは独自の方式で認証するため、`HOOK_TOKEN` は `/v1/hooks/custom` 用に保管します。
+サービスの値を `.env` に追加してインスタンスを再起動し、下記のパスを公開 HTTPS インスタンスURLに登録します。各エンドポイントはサービス自身の認証を使います。`HOOK_TOKEN` は `/v1/hooks/custom` 専用にしてください。
 
-| サービス | Worker に登録する Secret | URL の登録と動作確認 |
+| サービス | `.env` の値 | URL の登録と配送確認 |
 | --- | --- | --- |
-| Slack Events API | **Basic Information → App Credentials** の Signing Secret を `SLACK_SIGNING_SECRET` に設定 | **Event Subscriptions** を有効にし、Request URL に `/v1/hooks/slack` を登録します。**Verified** と表示されたら `app_mention` などの Bot Event を購読し、必要な権限を承認してアプリをインストールまたは再インストールします。チャンネルに招待してメンションを送ります。長文は抜粋して届けます。イベントに含まれていれば、チャンネルとメッセージのタイムスタンプも残します。対象チャンネルのメッセージイベントも購読すると、削除通知を受けた時点で配信待ちの本文を破棄します。メッセージへのリアクションには対象チャンネルと投稿時刻が付きます。 [Slack の URL 設定](https://docs.slack.dev/apis/events-api/using-http-request-urls/) |
-| LINE Messaging API | チャネルの **チャネル基本設定** にあるチャネルシークレットを `LINE_CHANNEL_SECRET` に設定 | **Messaging API 設定** の Webhook URL に `/v1/hooks/line` を登録し、**検証** を押して **Webhook の利用** を有効にします。受信エラー時の再送は **Webhook の再送** で有効にできます。公式アカウントにメッセージを送ります。検証時に届く署名付きの空イベントは投稿されません。LINE の送信取消が配信開始前に届くと、待機中の本文を消去します。元のメッセージより先に届いた取消も7日間記憶します。 [LINE の接続確認](https://developers.line.biz/ja/docs/messaging-api/verify-webhook-url/) |
-| Twilio の SMS・MMS 着信 | 番号を所有するアカウントの Primary Auth Token を `TWILIO_AUTH_TOKEN` に設定 | **Active Numbers** で対象番号を開き、Messaging の **A message comes in → Webhook → HTTP POST** に `/v1/hooks/twilio` で終わる公開 URL を正確に入力して保存します。その番号に SMS を送って確認します。Worker は空の TwiML を返すため、自動返信は送信されません。[Twilio の着信 Webhook](https://www.twilio.com/docs/messaging/guides/webhook-request) |
-| 企業微信（WeCom）の自建アプリ | **我的企业** の企業 ID を `WECOM_CORP_ID` に、コールバックの Token と EncodingAESKey を `WECOM_TOKEN` と `WECOM_ENCODING_AES_KEY` に設定 | **应用管理 → 自建 → 接收消息 → 设置 API 接收** で `/v1/hooks/wecom` と同じ Token、EncodingAESKey を入力します。管理画面で企業名義の登録済みドメインを求められた場合は、その条件を満たすカスタムドメインを Worker に設定します。保存時に暗号化されたチャレンジで接続を確認します。その後、アプリにメッセージを送ります。[企業微信のコールバック](https://developer.work.weixin.qq.com/document/path/90930) |
+| Slack Events API | **Basic Information → App Credentials** の `SLACK_SIGNING_SECRET` | **Event Subscriptions** を有効にし、Request URL に `/v1/hooks/slack` を入れて **Verified** を待ちます。`app_mention` などの bot イベントを購読し、必要なスコープを承認してアプリをインストール（再インストール）します。チャンネルに招待してメンションしてください。長いメッセージは、取得できる場合はチャンネルとメッセージのタイムスタンプ付きで抜粋が届きます。Slack の削除通知でキュー済み本文を取り消すには、関連するメッセージイベントも購読します。リアクションには対象チャンネルとタイムスタンプが含まれます。[Slack request URLs](https://docs.slack.dev/apis/events-api/using-http-request-urls/) |
+| LINE Messaging API | チャンネルの **Basic settings** の `LINE_CHANNEL_SECRET` | **Messaging API** で Webhook URL に `/v1/hooks/line` を設定し、**Verify** を押して **Use webhook** を有効にします。失敗時の再送には **Webhook redelivery** を有効にします。公式アカウントにメッセージを送ってください。署名付き検証リクエストはイベントが空で、通知は作られません。配送開始前に LINE がメッセージを取り消すと、インスタンスはキュー済み本文を削除します。取り消しは7日間記憶され、元のメッセージより先に届いた取り消しも含みます。[LINE webhook verification](https://developers.line.biz/en/docs/messaging-api/verify-webhook-url/) |
+| Twilio 着信 SMS/MMS | 番号を所有するアカウントの主 Auth Token である `TWILIO_AUTH_TOKEN` | **Active Numbers** で番号のメッセージ設定を開きます。**A message comes in → Webhook → HTTP POST** に `/v1/hooks/twilio` で終わる正確な公開URLを設定して保存し、その番号へ SMS を送ってください。インスタンスは空の TwiML を返すので、送信者への自動返信はありません。[Twilio incoming messages](https://www.twilio.com/docs/messaging/guides/webhook-request) |
+| WeCom（企业微信）社内アプリ | **My Enterprise** の `WECOM_CORP_ID` と、アプリコールバックの `WECOM_TOKEN`、`WECOM_ENCODING_AES_KEY` | **应用管理 → 自建 → 接收消息 → 设置 API 接收** で `/v1/hooks/wecom` と対応する Token、EncodingAESKey を入れます。コンソールが組織登録ドメインを要求する場合は、トンネルやプロキシに一致するドメインを使ってください。保存して暗号化 URL チャレンジを検証し、アプリへメッセージを送ってください。[WeCom callbacks](https://developer.work.weixin.qq.com/document/path/90930) |
 
-**Telegram Bot API** は @BotFather で Bot を作成します。英数字、アンダースコア、ハイフンからなるランダムな値（1〜256 文字）を別途生成し、Cloudflare の `TELEGRAM_WEBHOOK_SECRET` に保存します。HTTPS クライアントから次の値で `setWebhook` を呼びます。シェルで実行する場合、`BOT_TOKEN` は BotFather のトークン、`WORKER_URL` は末尾のスラッシュを除いた Worker の URL です。Bot トークンは Telegram API の呼び出しにだけ使います。登録すると、その Bot の既存の Webhook URL は置き換わります。[Telegram の Webhook 設定](https://core.telegram.org/bots/api#setwebhook)
+**Telegram Bot API。** @BotFather で bot を作ります。英字・数字・アンダースコア・ハイフン（1〜256文字）の別のランダムなシークレットを生成し、`.env` の `TELEGRAM_WEBHOOK_SECRET` に保存して再起動します。HTTPS クライアントで下記の値を使って `setWebhook` を呼びます。シェル例では `BOT_TOKEN` に BotFather のトークン、`INSTANCE_URL` に末尾スラッシュなしの公開インスタンス origin を入れてください。bot トークンが必要なのは Telegram を呼ぶときだけです。URL の登録はこの bot の現在の Webhook を置き換えます。[Telegram webhook setup](https://core.telegram.org/bots/api#setwebhook)
 
 ```sh
 curl --fail-with-body -X POST "https://api.telegram.org/bot${BOT_TOKEN}/setWebhook" \
-  --data-urlencode "url=${WORKER_URL}/v1/hooks/telegram" \
+  --data-urlencode "url=${INSTANCE_URL}/v1/hooks/telegram" \
   --data-urlencode "secret_token=${TELEGRAM_WEBHOOK_SECRET}" \
   --data-urlencode 'allowed_updates=["message","edited_message","channel_post","edited_channel_post"]'
 curl --fail-with-body "https://api.telegram.org/bot${BOT_TOKEN}/getWebhookInfo"
 ```
 
-`getWebhookInfo` で登録した URL が返ったら、Bot との個人チャットにメッセージを送ります。通常のメッセージ、チャンネル投稿、これらの編集を受け付け、テキストやキャプションがあれば転送します。選択した Muse サイドチャットに届けば、配信まで確認できています。この Bot にメッセージを送れる人は誰でも通知を発生させられます。
+`getWebhookInfo` が自分の URL を返すことを確認し、bot とのプライベートチャットでメッセージを送ってください。MuseKnock はメッセージ、チャンネル投稿とその編集を、テキストやキャプションがあれば含めて転送します。選択中の Muse チャットで配送を確認してください。bot にメッセージを送れる人は誰でも通知を発生させられます。
 
 ### GitHub のリポジトリイベント
 
-1. ランダムなシークレットを生成し、Worker の `GITHUB_WEBHOOK_SECRET` に保存します。対象リポジトリで **Settings → Webhooks → Add webhook** を開き、Payload URL に `https://YOUR-WORKER/v1/hooks/github`、Content type に `application/json`、Secret に同じ値を設定します。SSL 検証は有効にします。
-2. **Let me select individual events** で `push`、`issues`、`pull_request`、`release`、`workflow_run` から必要なイベントを選び、有効化します。Worker は GitHub の SHA-256 署名を検証します。登録時の `ping` は接続確認のみで、選択したイベントが発生するとチャットに概要が届きます。[GitHub の Webhook 作成手順](https://docs.github.com/ja/webhooks/using-webhooks/creating-webhooks)
-3. 届かない場合は **Recent Deliveries** を開きます。GitHub は失敗した配信を自動再送しません。Worker の上限はリクエスト本文が 512 KiB、送信元ごとの新規イベントが毎分 10 件です。`429` の場合は 1 分待ち、**Redeliver** を押します。7 日以内に同じ本文を再送しても、通知は重複しません。[失敗した配信の処理](https://docs.github.com/ja/webhooks/testing-and-troubleshooting-webhooks/handling-failed-webhook-deliveries)
+1. ランダムなシークレットを生成し、`.env` の `GITHUB_WEBHOOK_SECRET` に保存して再起動します。リポジトリの **Settings → Webhooks → Add webhook** を開き、Payload URL に `https://museknock.example.com/v1/hooks/github`、Content type に `application/json`、Secret に同じ値を設定し、SSL 検証は有効にします。
+2. **Let me select individual events** で `push`、`issues`、`pull_request`、`release`、`workflow_run` から選び、フックを有効にします。インスタンスは GitHub の SHA-256 署名を検証し、初回の `ping` は Muse へ投稿せずに応答します。選択したイベントを発生させて、要約がチャットに届くことを確認してください。[Create a repository webhook](https://docs.github.com/en/webhooks/using-webhooks/creating-webhooks)
+3. イベントが届かない場合は **Recent Deliveries** を確認してください。GitHub は失敗を自動再送しません。インスタンスは1リクエスト最大512 KiB、通知元ごとに1分あたり新規10イベントまで受け付けます。`429` の後は1分待って **Redeliver** を押してください。同じ本文の再送は7日以内に1回だけ数えます。[Failed webhook deliveries](https://docs.github.com/en/webhooks/testing-and-troubleshooting-webhooks/handling-failed-webhook-deliveries)
 
 ### X の公開投稿
 
-iPhone に届く X の通知を活用する方法は、[ショートカットのレシピ](docs/recipes/x-notifications.ja.md)を参照してください。
+iPhone に既に届いている X 通知を転送したい場合は、[iOS ショートカットのレシピ](docs/recipes/x-notifications.ja.md)を見てください。
 
-X Activity API を利用できる承認済みの開発者アプリを用意します。OAuth 2.0 の **Client Secret** を Worker の `X_OAUTH2_CLIENT_SECRET` に保存します。Worker はこの値で登録時のチャレンジ（CRC）に応答し、配信の署名を検証します。X は削除を含む投稿イベントの配信ごとに課金します。[X Activity API](https://docs.x.com/x-api/activity/introduction)
+X Activity API にアクセスできる承認済みの X 開発者アプリを使います。OAuth 2.0 の **client secret** を `.env` の `X_OAUTH2_CLIENT_SECRET` に保存して再起動します。インスタンスは登録チャレンジ（CRC）と署名付き配送の検証にこのシークレットを使います。X は削除を含む配送された Post イベントごとに課金します。[X Activity API](https://docs.x.com/x-api/activity/introduction)
 
-次の 2 回の X API 呼び出しにはアプリ専用 Bearer Token を使います。ヘッダーを `Authorization: Bearer YOUR_APP_BEARER_TOKEN` と `Content-Type: application/json` にして JSON を送信します。
+次の2つの X API 呼び出しには app-only Bearer Token を使います。JSON を `Authorization: Bearer YOUR_APP_BEARER_TOKEN` と `Content-Type: application/json` で送ります。
 
-1. `POST https://api.x.com/2/webhooks` に `{"url":"https://YOUR-WORKER/v1/hooks/x"}` を送ります。X が接続を確認したら、応答から Webhook ID を控えます。[Webhook の登録](https://docs.x.com/x-api/webhooks/quickstart)
-2. `POST https://api.x.com/2/activity/subscriptions` に `{"event_type":"post.create","filter":{"user_id":"NUMERIC_X_USER_ID"},"webhook_id":"WEBHOOK_ID"}` を送ります。削除通知も必要なら、`post.delete` でもう一件登録します。[イベント購読の設定](https://docs.x.com/x-api/activity/quickstart)
+1. `POST https://api.x.com/2/webhooks` に `{"url":"https://museknock.example.com/v1/hooks/x"}` を送ります。X が URL を検証したら、応答から Webhook ID を控えます。[Webhook registration](https://docs.x.com/x-api/webhooks/quickstart)
+2. `POST https://api.x.com/2/activity/subscriptions` に `{"event_type":"post.create","filter":{"user_id":"NUMERIC_X_USER_ID"},"webhook_id":"WEBHOOK_ID"}` を送ります。削除も受ける場合は `post.delete` の購読をもう1つ作ります。[Activity subscriptions](https://docs.x.com/x-api/activity/quickstart)
 
-対象の公開アカウントで投稿し、サイドチャットへの配信を確認します。新しい投稿は投稿 ID、URL、本文の先頭 4,000 文字までを転送します。MCP の絞り込みには `post_create` と `post_delete` を使います。同じ X イベント ID の再送は 7 日間重複排除されます。削除通知を受け取ると、配信待ちの元投稿の本文を破棄します。削除が先に届いた場合も、7 日間は後から届く元投稿を抑止します。
+購読した公開アカウントで投稿して配送を確認してください。MuseKnock は新規投稿の Post ID、URL、最大4,000文字の本文を転送します。MCP フィルタでは `post_create` と `post_delete` を使います。同じ X イベントIDの再送は7日以内に1回だけ数えます。元の投稿がキューにある間に削除を受けると、キュー済み本文を破棄します。削除が投稿より先に届いた場合も7日間記憶します。
 
 ## Bluesky を接続する
 
-Muse の投稿先を選んだら、Worker の **Settings → Variables and Secrets** を開きます。以下の片方または両方を設定してデプロイすると、Worker が5分おきに公式 API を読み取ります。
+Muse チャットを選択した後、下記のどちらかまたは両方を `.env` で有効にして再起動します。インスタンスは公式 API を5分ごとに読みます。公開入口は不要です。
 
-| 受け取る内容 | Worker に設定する値 | Muse での送信元名 |
+| 受け取るもの | `.env` 設定 | Muse での通知元 |
 | --- | --- | --- |
-| 指定アカウントの新しい公開投稿と返信 | `BLUESKY_DID` に対象の DID を設定します。[プロフィール照会](https://public.api.bsky.app/xrpc/app.bsky.actor.getProfile?actor=bsky.app) の URL 末尾の `bsky.app` を対象のハンドルに置き換え、結果から `did` をコピーできます。ログインは不要です。 | `bluesky` |
-| Bluesky がホストする自分のアカウントへのメンション、いいね、フォローなど | `BLUESKY_IDENTIFIER` に自分のハンドルを設定します。DM へのアクセスを無効にした専用のアプリパスワードを作成し、Worker の Secret `BLUESKY_APP_PASSWORD` に保存します。[アプリパスワードの作成](https://bsky.app/settings/app-passwords) | `bluesky-notifications` |
+| 1アカウントの新しい公開投稿と返信 | `BLUESKY_DID` にその DID を設定します。調べるには[プロフィール検索](https://public.api.bsky.app/xrpc/app.bsky.actor.getProfile?actor=bsky.app)の `bsky.app` を対象アカウントのハンドルに置き換え、`did` をコピーします。ログインは不要です。 | `bluesky` |
+| 自分の Bluesky ホストアカウントへの通知（メンション、いいね、フォローなど） | `BLUESKY_IDENTIFIER` に自分のハンドルを設定します。ダイレクトメッセージ権限を無効にした専用アプリパスワードを生成し、`BLUESKY_APP_PASSWORD` に保存します。[Bluesky app passwords](https://bsky.app/settings/app-passwords) | `bluesky-notifications` |
 
-各アカウントの初回取得で開始位置を記録します。動作確認はその後に、新しく公開投稿するか、別のアカウントからメンションを送ってください。次の取得後に選択したサイドチャットで確認できます。1回に取得するのは各送信元につき最大10件で、続きは次回以降に取得します。通知を取得しても Bluesky 上の既読状態は変わりません。[公開投稿の API](https://github.com/bluesky-social/bsky/blob/main/lexicons/app/bsky/feed/getAuthorFeed.json) · [アカウント通知の API](https://github.com/bluesky-social/bsky/blob/main/lexicons/app/bsky/notification/listNotifications.json)
+各アカウントの初回ポーリング成功時に開始位置が決まります。配送をテストするには、そのポーリングを待ってから新しい投稿をするか、誰かにメンションしてもらい、次のポーリング後に選択中のサイドチャットを確認してください。各通知元は1回に最大10件を読み、滞留分は次回以降に続きを読みます。通知を読んでも既読状態は変わりません。[Author feed](https://github.com/bluesky-social/bsky/blob/main/lexicons/app/bsky/feed/getAuthorFeed.json) · [Account notifications](https://github.com/bluesky-social/bsky/blob/main/lexicons/app/bsky/notification/listNotifications.json)
 
 ## Discord を接続する
 
-Worker が Discord サーバーのテキストチャンネルを 1 つ、5 分ごとに確認します。初回はその時点の最新メッセージを記録し、次回から新着を毎回最大 10 件、古い順に読み取ります。通常のメッセージと返信について、投稿者、本文の先頭 2,000 文字、添付ファイルの名前・サイズ・種類が Muse に届きます。 転送メッセージには転送元の本文と添付ファイルの情報も含まれます。
+インスタンスは Discord サーバのテキストチャンネル1つを5分ごとに確認します。初回確認成功時は最新メッセージから開始するので、既存履歴は再生されません。以降は1回に最大10件の新規メッセージを古い順に読みます。通常メッセージと返信は、投稿者、本文の先頭2,000文字、添付ファイル名・サイズ・メディア種別とともに Muse に届きます。転送メッセージでは元の本文と添付メタデータも含まれます。公開入口は不要です。既定では各メッセージが設定済み全アカウントへ fan-out します。担当アカウントだけへの絞り込みや、共有 bot 自身の投稿の除外は未実装なので、それで問題ないチャンネルを選んでください。
 
-1. Discord Developer Portal でアプリを作成し、**Bot** で **Message Content Intent** を有効にします。認証済みアプリにはこの権限の承認が必要です。Bot トークンをコピーし、Worker の Secret `DISCORD_BOT_TOKEN` に保存します。[メッセージ本文へのアクセス](https://docs.discord.com/developers/events/gateway#message-content-intent)
-2. **Installation** の **Guild Install** に `bot` スコープを設定し、インストールリンクから Bot をサーバーに追加します。対象チャンネルで Bot に **チャンネルを見る** と **メッセージ履歴を読む** 権限を付与します。そのチャンネルに投稿できる人の発言が、選択した Muse チャットに届きます。[Discord アプリのインストール](https://docs.discord.com/developers/resources/application#installation-context)・[チャンネル履歴の権限](https://docs.discord.com/developers/resources/message#get-channel-messages)
-3. Discord の **ユーザー設定 → 詳細設定 → 開発者モード** を有効にします。対象チャンネルを右クリックし、**チャンネル ID をコピー** します。Worker の `DISCORD_CHANNEL_ID` にその ID を設定してデプロイします。初回の定期確認が終わってからメッセージを送り、次の確認後に Muse を開きます。MCP の送信元名は `discord`、イベント種別は `message` です。対象チャンネルを変更すると、新しいチャンネルの最新位置から開始します。
+1. Discord Developer Portal でアプリケーションを作ります。**Bot** を開き、**Message Content Intent** を有効にして bot トークンをコピーします。認証済みアプリではこの intent に承認が必要です。トークンを `.env` の `DISCORD_BOT_TOKEN` に保存します。[Discord message content access](https://docs.discord.com/developers/events/gateway#message-content-intent)
+2. **Installation** で `bot` スコープの **Guild Install** を設定します。インストールリンクを開いて bot をサーバに追加し、選んだチャンネルの権限で bot に **View Channel** と **Read Message History** を与えます。そこで bot が読むメッセージの投稿者は誰でも、選択中の Muse チャットへ通知を発生させられます。[Discord installation guide](https://docs.discord.com/developers/resources/application#installation-context) · [Channel history permissions](https://docs.discord.com/developers/resources/message#get-channel-messages)
+3. Discord で **User Settings → Advanced → Developer Mode** を有効にします。チャンネルを右クリックして **Copy Channel ID** を選び、コピーした ID を `.env` の `DISCORD_CHANNEL_ID` に設定します（両方の値が必要です）。インスタンスを再起動し、初回ポーリングを待ってください。メッセージを送り、次回実行後に Muse を確認します。MCP の通知元は `discord`、イベント種別は `message` です。チャンネルIDを変えると新しい開始位置になります。
 
 ## 配信サーキットブレーカー（任意）
 
-Webhook、定期取得、MCP のテスト送信を合わせた送信試行回数に上限を設けられます。Worker の設定に **Text 型**の変数 `CIRCUIT_BREAKER` を追加します。
+すべての Webhook、ポーリング、MCP テスト送信を通じた自動投稿に上限を設けるには、`.env` の `CIRCUIT_BREAKER` に JSON 値を設定して再起動します。例:
 
-```json
-{"enabled":true,"maxAttempts":100,"maxAttemptsPerSource":50,"suppressReturns":true}
+```ini
+CIRCUIT_BREAKER={"enabled":true,"maxAttempts":100,"maxAttemptsPerSource":50,"suppressReturns":true}
 ```
 
-- `maxAttemptsPerSource` は、手動で復旧するまでに各送信元が使える試行回数です。既定値は `maxAttempts` の半分を切り捨てた値で、最小は1回です。上の例で Discord が50回目の試行を開始すると、Worker は待機中と新着の Discord 通知を抑止します。他の送信元は全体枠の残りを使えます。他の送信元にも枠を残すには、全体の上限より小さい正の整数を指定します。両方を同じ値にすると、1つの送信元が全体枠を使い切れます。
-- `maxAttempts` は全送信元を合わせた上限です（既定100回）。再試行を含め、送信を試みるたびに送信元別の枠と全体枠を1回ずつ使います。全体枠の最後の試行を開始すると、全送信元の待機中と新着の通知を抑止します。どちらの上限も、設定変更は次の復旧時に適用されます。
-- `suppressReturns` が有効（既定）の場合、中継側は元の受付 ID を `/v1/hooks/custom` の `X-MuseKnock-Parent` ヘッダーで返せます。識別できた折り返しは枠を使わずに抑止します。ヘッダーがない経路にも共通上限が効きます。
-- 変数を省略するか `{"enabled":false}` を設定するとミドルウェアが外れます。再装着時は保存済みの枠から再開します。設定が不正な間は配信と定期取得を停止し、待機中の通知を保持します。新しい通知には HTTP 503 を返し、設定を直すと再開します。閲覧用 MCP ツール `get_delivery_breaker` で、全体枠の残り（`remaining`）と送信元ごとの試行回数（`sourceAttempts`）を確認できます。
+- `maxAttemptsPerSource` は、リセット間に1つの通知元が使える試行回数の上限です。既定は `maxAttempts` の半分（切り捨て、最小1）です。例では Discord が50回目の試行を始めると、インスタンスは未送信と新規の Discord 通知を抑制します。他の通知元は残りの全体予算を使えます。他の通知元に容量を残すには全体上限より小さい正の整数を選びます。等しい上限では1つの通知元が予算全体を使えます。
+- `maxAttempts` は全通知元を通じた試行回数の上限です（既定100）。再試行を含む各試行が両方の上限に数えられます。全体の最後の試行が始まると、インスタンスは全通知元の未送信と新規の通知を抑制します。どちらの上限の変更も次回リセット時に反映されます。
+- `suppressReturns` 有効時（既定）、中継側は `/v1/hooks/custom` の `X-MuseKnock-Parent` ヘッダーに元の MuseKnock 受付IDを渡せます。認識された戻りは試行を消費せずに抑制されます。ヘッダーを付けない通知元は全体予算を共有します。
+- 値を省略するか `{"enabled":false}` にするとミドルウェアを外せます。再度付けると保存済み予算から再開します。設定が不正な場合は配送とポーリングを止め、キュー済み通知を保持し、修正されるまで着信通知に HTTP 503 を返します。読み取り専用 MCP ツール `get_delivery_breaker` で全体予算の残り（`remaining`）と通知元ごとの使用試行数（`sourceAttempts`）を読めます。
 
-いずれかの上限に達したら、循環の原因を直してから、運用者専用の MCP クライアントで `/mcp` に接続します。この接続には、他のトークンと異なる Worker シークレット `MCP_RECOVERY_TOKEN` を設定し、Muse には渡さずに保管します。`get_delivery_breaker` で現在の世代を確認し、その数値を `expectedGeneration` に指定して `rearm_delivery_breaker` を呼びます。送信中の試行が終わると、復旧操作で全体枠とすべての送信元の枠をリセットできます。抑止済みの通知は再送されません。
+どちらかの上限に達したら、予算をリセットする前にループの原因を直してください。`.env` の任意値 `MCP_RECOVERY_TOKEN` で `/mcp` に接続する、運用者管理の別 MCP クライアントを使います。別のトークンを生成し、Muse の外に保管してください。`get_delivery_breaker` で現在の generation を読み、その数値を `expectedGeneration` として `rearm_delivery_breaker` を呼びます。回復は、実行中の試行が終わった後に全体予算と全通知元の予算をリセットします。抑制済み通知は抑制されたままです。
 
 ## 投稿先を切り替える
 
-管理用コネクタに設定リンクを発行してもらい、ブラウザで別の登録名とセッション ID を入力して通知先に選びます。投稿先が未設定なら最初の登録が自動で選ばれます。切り替えは次に受け付ける通知から有効です。配信待ちや再送の通知には、受付時の投稿先を使います。
+管理コネクタに設定リンクの作成を依頼します。開いて別の名前とセッションIDを登録し、そのチャットを選択中の投稿先にします。投稿先がまだなければ、最初の登録が選択中になります。切り替えは新規に受理する通知に影響します。キュー済み配送と再試行は、受理時の投稿先を保持します。設定ページが扱うのは主アカウントです。追加アカウントの投稿先は、そのブラウザセットアップで登録されたチャットです。
 
-`MCP_TOKEN` を使う閲覧用コネクタでは、登録済みチャットや配信状態を確認できます。管理用コネクタは一時的な設定リンクを発行し、設定変更はブラウザ画面で行います。CLI でのセットアップ、Webhook の形式、配信の調査については[運用ガイド](docs/operations.ja.md)を参照してください。
+`MCP_TOKEN` で設定したコネクタは、登録済みチャットの一覧と受付の確認ができます。管理コネクタは一時的な設定リンクを発行でき、設定変更はブラウザページで行います。日常運用、Webhook 形式、トラブルシューティングは[運用ガイド](docs/operations.ja.md)を見てください。
+
+## 経緯
+
+旧版の MuseKnock は Cloudflare Workers 上で Durable Object のキューを使って動いていました。このフォークはもうそうではありません。Worker のエントリポイントは削除され、保存先はローカル SQLite ファイル、サーバは通常の Node.js プロセスです（変更記録は `docs/node-multi-account-2026-12-14.ja.md`）。`wrangler.jsonc` は廃止案内のスタブとしてのみ残っています。このコードベースに旧デプロイ手順を使わないでください。

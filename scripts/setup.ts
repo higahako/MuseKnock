@@ -33,19 +33,19 @@ function updateEnv(raw: string, changes: Record<string, string>) {
     Object.keys(expected).some((key) => expected[key] !== parsed[key])
   )
     throw new Error(
-      'Cannot safely update this .dev.vars file. Check the quoting of its managed assignments.',
+      'Cannot safely update this .env file. Check the quoting of its managed assignments.',
     )
   return updated
 }
 
 async function setup() {
   parseArgs({ options: {} })
-  const filename = '.dev.vars'
+  const filename = '.env'
   const lock = filename + '.setup.lock'
   const fd = await open(lock, 'wx', 0o600).catch((error) => {
     if (error.code === 'EEXIST')
       throw new Error(
-        'Setup is locked. If no setup process is running, remove .dev.vars.setup.lock and retry.',
+        'Setup is locked. If no setup process is running, remove .env.setup.lock and retry.',
       )
     throw error
   })
@@ -82,7 +82,7 @@ async function setup() {
     await rm(lock, { force: true })
   }
   console.log(
-    'Worker settings saved to .dev.vars. After deploying, check pairing with begin_muse_pairing in the admin MCP connector.',
+    'Settings saved to .env. Add MUSE_SDK_TOKEN (and any extra accounts), start the server, then check pairing with begin_muse_pairing in the admin MCP connector.',
   )
 }
 

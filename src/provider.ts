@@ -3,7 +3,7 @@ import { bodyLimit } from 'hono/body-limit'
 import { HTTPException } from 'hono/http-exception'
 import { identifier } from './identifiers.ts'
 import type { HookEvent } from './store.ts'
-import { inbox, type WorkerEnv } from './webhook.ts'
+import { inbox, type AppEnv } from './webhook.ts'
 
 export const maxEventBytes = 32 * 1024
 
@@ -38,9 +38,9 @@ export async function verifyHmac(
 }
 
 export function registerProvider(
-  app: Hono<WorkerEnv>,
+  app: Hono<AppEnv>,
   source: string,
-  receive: (request: Request, env: WorkerEnv['Bindings']) => Promise<ProviderDelivery>,
+  receive: (request: Request, env: AppEnv['Bindings']) => Promise<ProviderDelivery>,
   methods = ['POST'],
 ) {
   app.on(methods, '/v1/hooks/' + source, bodyLimit({ maxSize: 512 * 1024 }), async (c) => {

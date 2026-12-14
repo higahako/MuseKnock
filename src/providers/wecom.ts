@@ -5,7 +5,7 @@ import { HTTPException } from 'hono/http-exception'
 import { SaxesParser } from 'saxes'
 import { identifier } from '../identifiers.ts'
 import type { ProviderDelivery } from '../provider.ts'
-import type { WorkerEnv } from '../webhook.ts'
+import type { AppEnv } from '../webhook.ts'
 
 const badCallback = () => new HTTPException(400, { message: 'Invalid WeCom callback' })
 const unauthorized = () => new HTTPException(401, { message: 'Invalid WeCom authentication' })
@@ -87,7 +87,7 @@ function decrypt(ciphertext: string, key: Buffer, recipient: string): string {
 
 export async function wecom(
   request: Request,
-  env: WorkerEnv['Bindings'],
+  env: AppEnv['Bindings'],
 ): Promise<ProviderDelivery> {
   const { WECOM_TOKEN: token, WECOM_ENCODING_AES_KEY: aesKey, WECOM_CORP_ID: corpId } = env
   if (!token || !aesKey || !/^[A-Za-z0-9+/]{43}$/.test(aesKey) || !corpId) {

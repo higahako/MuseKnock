@@ -2,14 +2,14 @@
 
 [レシピ集](README.ja.md) · [English](x-notifications.md) · [日本語](x-notifications.ja.md) · [简体中文](x-notifications.zh-CN.md)
 
-たとえば、X でフォローしているプロジェクトの告知を Muse でも受け取れます。X アプリのプッシュ通知が届くと、iPhone が Worker に HTTPS リクエストを送ります。X の開発者登録は不要で、X Activity API のイベント料金も発生しません。[X のモバイル通知](https://help.x.com/en/managing-your-account/notifications-on-mobile-devices)・[X Activity API の料金](https://docs.x.com/x-api/activity/event-pricing)
+たとえば、X でフォローしているプロジェクトの告知を Muse でも受け取れます。X アプリのプッシュ通知が届くと、iPhone がインスタンスに HTTPS リクエストを送ります。そのため公開 HTTPS 入口（自分のトンネルやプロキシ）が必要です。X の開発者登録は不要で、X Activity API のイベント料金も発生しません。[X のモバイル通知](https://help.x.com/en/managing-your-account/notifications-on-mobile-devices)・[X Activity API の料金](https://docs.x.com/x-api/activity/event-pricing)
 
-Worker のシークレットに専用のランダムな `HOOK_TOKEN` を設定してデプロイし、カスタム Webhook を有効にします。ショートカットにも同じ値を使用します。
+インスタンスの `.env` に専用のランダムな `HOOK_TOKEN` を設定して再起動し、カスタム Webhook を有効にします。ショートカットにも同じ値を使用します。
 
 ## 共有ショートカットを使う
 
 1. iOS 27 の iPhone で [MuseKnock notification を追加](https://www.icloud.com/shortcuts/2cde50aa7ed54ea0a0ae4e9588123659)し、「ショートカット」で編集します。
-2. `BASEURL` に渡す「テキスト」を自分の Worker の URL（例：`https://YOUR-WORKER.workers.dev`、末尾のスラッシュなし）に変更します。ショートカットが `/v1/hooks/custom` を付けます。次の「テキスト」の `Your HOOK_TOKEN here` は、自分の Worker の `HOOK_TOKEN` に置き換えます。
+2. `BASEURL` に渡す「テキスト」を自分の公開インスタンスURL（例：`https://museknock.example.com`、末尾のスラッシュなし）に変更します。ショートカットが `/v1/hooks/custom` を付けます。次の「テキスト」の `Your HOOK_TOKEN here` は、自分のインスタンスの `HOOK_TOKEN` に置き換えます。
 3. オートメーションの「通知」を開き、対象アプリが **X** であることを確認します。例にはタイトル条件があるので、自分の iPhone に届く通知に合わせて変更するか、X の通知をすべて転送する場合は条件を外して有効にします。
 
 次に条件に合う X 通知が届くと、ショートカットが通知を JSON の `message` に入れて送信します。選択中の Muse サイドチャットで確認してください。
@@ -18,11 +18,11 @@ Worker のシークレットに専用のランダムな `HOOK_TOKEN` を設定�
 
 1. iOS 27 の iPhone で X の通知を許可します。フォローしているアカウントのプロフィールを開き、ベルから「すべてのポスト」を選びます。実際の投稿通知がどんな文面で届くか確認します。
 2. 「ショートカット」で新規ショートカットを作り、「編集」→「オートメーション」→「通知」で **X** を選びます。そのアカウントの通知だけを拾うには、実際に表示されたアカウント名などを使ってタイトルや本文を絞り込みます。オートメーションを有効にします。[Apple の通知トリガー仕様](https://support.apple.com/en-by/guide/shortcuts/apd932ff833f/10.0/ios/27)
-3. 「URLの内容を取得」を追加し、表のホスト名と `YOUR_HOOK_TOKEN` を自分の Worker の値に置き換えます。ショートカットを共有するときはトークンを取り除いてください。
+3. 「URLの内容を取得」を追加し、表のホスト名を自分の公開インスタンスのものに、`YOUR_HOOK_TOKEN` を自分の `HOOK_TOKEN` に置き換えます。ショートカットを共有するときはトークンを取り除いてください。
 
 | 設定項目 | 値 |
 | --- | --- |
-| URL | `https://YOUR-WORKER/v1/hooks/custom` |
+| URL | `https://museknock.example.com/v1/hooks/custom` |
 | 方法 | `POST` |
 | ヘッダー | `Authorization` = `Bearer YOUR_HOOK_TOKEN` |
 | 要求本文 | **JSON** · `message` = `指定した条件の X 通知が届きました。` |

@@ -44,12 +44,12 @@ export class CredentialStore {
 
   private async decrypt(slot: string, record: unknown, key: CryptoKey) {
     try {
-      if (!(record instanceof ArrayBuffer)) throw new Error()
-      const bytes = new Uint8Array(record)
+      if (!(record instanceof ArrayBuffer) && !(record instanceof Uint8Array)) throw new Error()
+      const bytes = record instanceof Uint8Array ? record : new Uint8Array(record)
       return await crypto.subtle.decrypt(
-        { name: 'AES-GCM', iv: bytes.subarray(0, ivSize), additionalData: encoder.encode(slot) },
+        { name: 'AES-GCM', iv: bytes.subarray(0, ivSize) as BufferSource, additionalData: encoder.encode(slot) },
         key,
-        bytes.subarray(ivSize),
+        bytes.subarray(ivSize) as BufferSource,
       )
     } catch {
       throw new CredentialStoreError('Cannot open credentials. Check CREDENTIAL_ENCRYPTION_KEY and storage integrity.')

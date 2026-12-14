@@ -1,3 +1,4 @@
+import type { NodeStorage } from './node-storage.ts'
 import { z } from 'zod'
 
 const settings = z
@@ -31,7 +32,7 @@ export type BreakerStatus =
     })
 export type SuppressionReason = 'circuit_open' | 'source_open' | 'loop_return'
 
-export function createCircuitBreaker(storage: DurableObjectStorage, raw?: string) {
+export function createCircuitBreaker(storage: NodeStorage, raw?: string) {
   if (raw === undefined) return undefined
   let value: unknown
   try {
@@ -46,7 +47,7 @@ export function createCircuitBreaker(storage: DurableObjectStorage, raw?: string
 
 export class CircuitBreaker {
   constructor(
-    private readonly sql: SqlStorage,
+    private readonly sql: NodeStorage['sql'],
     private readonly config: Settings | null,
   ) {}
 

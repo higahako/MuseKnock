@@ -2,7 +2,7 @@ import { HTTPException } from 'hono/http-exception'
 import { timingSafeEqual } from 'hono/utils/buffer'
 import { z } from 'zod'
 import { parseJson, type ProviderDelivery } from '../provider.ts'
-import type { WorkerEnv } from '../webhook.ts'
+import type { AppEnv } from '../webhook.ts'
 
 const updateSchema = z.looseObject({ update_id: z.number().int().nonnegative() })
 const messageTypes = ['message', 'edited_message', 'channel_post', 'edited_channel_post'] as const
@@ -16,7 +16,7 @@ const messageSchema = z.object({
 
 export async function telegram(
   request: Request,
-  env: WorkerEnv['Bindings'],
+  env: AppEnv['Bindings'],
 ): Promise<ProviderDelivery> {
   const secret = env.TELEGRAM_WEBHOOK_SECRET
   if (!secret || !/^[A-Za-z0-9_-]{1,256}$/.test(secret)) {

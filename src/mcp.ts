@@ -8,7 +8,7 @@ import type { Inbox } from './inbox.ts'
 export type McpRole = 'read' | 'admin' | 'recovery'
 
 type DeliveryControls = Pick<
-  DurableObjectStub<Inbox>,
+  Inbox,
   | 'status'
   | 'breakerStatus'
   | 'rearmBreaker'
@@ -70,10 +70,11 @@ export async function handleMcp(
     'list_side_chats',
     {
       description:
-        'List side chats registered with this Worker, their session IDs and the active webhook destination.',
+        'List side chats registered with this instance per account, their session IDs and the active webhook destination. Pass account to list one account only.',
+      inputSchema: { account: z.string().optional() },
       annotations: readOnly,
     },
-    async () => result(await inbox.listSideChats()),
+    async ({ account }) => result(await inbox.listSideChats(account)),
   )
 
   server.registerTool(
@@ -135,16 +136,19 @@ export async function handleMcp(
     server.registerTool(
       'create_browser_setup_link',
       {
-        description: 'Issue a one-use, ten-minute browser link to authorize this Worker as a Muse Gadget. Pass the session ID of the side chat where the user requested setup. Muse does not send the chat ID in MCP request metadata; include it as sessionId. Successful setup registers that chat and sends a completion notification there. If the ID is unknown, ask the user for the side chat URL. The Worker must have MUSE_SDK_TOKEN configured. A paired Worker must be reset before another link can be issued. Show the link only to the account owner.',
-        inputSchema: { sessionId: z.string().regex(sideChatId).describe('Session ID of the requesting Muse side chat.') },
+        description: 'Issue a one-use, ten-minute browser link to authorize one Muse account on this instance (multi-account: pass account label from MUSE_ACCOUNTS; omit for the primary account). Pass the session ID of the side chat where the user requested setup. Successful setup registers that chat for that account and sends a completion notification there. The account SDK token (MUSE_SDK_TOKEN or MUSE_SDK_TOKEN_<LABEL>) must be configured. Show the link only to the account owner.',
+        inputSchema: {
+          sessionId: z.string().regex(sideChatId).describe('Session ID of the requesting Muse side chat.'),
+          account: z.string().optional().describe('Account label; omit for the primary account.'),
+        },
         annotations: { readOnlyHint: false, openWorldHint: false },
       },
-      async ({ sessionId }) => {
-        const issued = await inbox.createBrowserSetupLink(sessionId)
+      async ({ sessionId, account }) => {
+        const issued = await inbox.createBrowserSetupLink(sessionId, account)
         if (issued.state !== 'issued') return failure(
-          issued.state === 'missing_sdk_token' ? 'Set MUSE_SDK_TOKEN in the Worker secrets.' :
-          issued.state === 'configured' ? 'This Worker is already paired. Reset the setup before requesting another browser link.' :
-          'Browser setup is unavailable. Check the Worker credential encryption key and pairing settings.',
+          issued.state === 'missing_sdk_token' ? 'Set the account SDK token (MUSE_SDK_TOKEN or MUSE_SDK_TOKEN_<LABEL>) in the instance .env.' :
+          issued.state === 'configured' ? 'This account is already paired. Reset that account before requesting another browser link.' :
+          'Browser setup is unavailable. Check the instance credential encryption key and pairing settings.',
         )
         return result({
           url: new URL('/v1/setup/browser/' + issued.token, request.url).toString(),
@@ -159,16 +163,16 @@ export async function handleMcp(
       'begin_muse_pairing',
       {
         description: 'Get setup instructions or the existing pairing and its last verification result. Set replace only when the operator requests reauthorization. Takes no credentials.',
-        inputSchema: { replace: z.boolean().optional() },
+        inputSchema: { replace: z.boolean().optional(), account: z.string().optional() },
         annotations: readOnly,
       },
-      async ({ replace }) => {
-        const pairing = await inbox.beginPairing(replace)
+      async ({ replace, account }) => {
+        const pairing = await inbox.beginPairing(replace, account)
         if (pairing.state === 'managed_by_secrets') return {
-          ...failure('Correct the three Muse bootstrap secrets in Cloudflare, or remove all three together before replacing this stored pairing.'),
+          ...failure('Correct the three Muse bootstrap values in .env, or remove all three together and restart before replacing this stored pairing.'),
           structuredContent: { state: pairing.state },
         }
-        if (pairing.state === 'unavailable') return failure('Check the Worker encryption key and Muse credential configuration.')
+        if (pairing.state === 'unavailable') return failure('Check the instance encryption key and Muse credential configuration.')
         if (pairing.state === 'configured') return result(pairing)
         return result({
           ...pairing,
@@ -177,7 +181,7 @@ export async function handleMcp(
             pairing.replaces ? 'Select Replace existing pairing on the local page.' : 'Select Start pairing on the local page after entering the credentials.',
             'For the terminal alternative, install dependencies with npm ci first.',
             pairing.replaces ? 'Run npm run pair -- --replace.' : 'Run npm run pair.',
-            'Enter the Worker URL, admin token and Gadget SDK token in the local pairing interface.',
+            'Enter the instance URL, admin token and Gadget SDK token in the local pairing interface.',
             'On your phone, use a Bluetooth LE tool to write the one-time code shown on the Mac.',
             'When the Mac confirms the phone, disconnect the tool and select the printed gadget name in the Muse app on that phone.',
             'Then ask Muse for a settings link and register your existing side chat in the browser.',
@@ -195,6 +199,7 @@ export async function handleMcp(
           requestId: z
             .uuid()
             .describe('Generate a UUID for each new test and reuse it when retrying that test.'),
+          account: z.string().optional().describe('Account label; omit to test all accounts.'),
         },
         annotations: {
           readOnlyHint: false,
@@ -203,13 +208,13 @@ export async function handleMcp(
           openWorldHint: true,
         },
       },
-      async ({ requestId }) => {
-        const receipt = await inbox.sendTestNotification(requestId)
+      async ({ requestId, account }) => {
+        const receipt = await inbox.sendTestNotification(requestId, account)
         if ('invalidBreaker' in receipt) return failure('Correct CIRCUIT_BREAKER and retry with the same request ID.')
         if ('credentialStorageUnavailable' in receipt)
-          return failure('Check CREDENTIAL_ENCRYPTION_KEY and saved credentials in the Worker deployment.')
+          return failure('Check CREDENTIAL_ENCRYPTION_KEY and saved credentials on this instance.')
         if ('missingDevice' in receipt)
-          return failure('Configure valid Muse device credentials in the Worker secrets first.')
+          return failure('Configure valid Muse device credentials in the instance .env first.')
         if ('noDestination' in receipt)
           return failure('Register a destination side chat on the settings page first, using an existing side chat ID.')
         if ('limited' in receipt)

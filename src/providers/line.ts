@@ -1,7 +1,7 @@
 import { HTTPException } from 'hono/http-exception'
 import { z } from 'zod'
 import { parseJson, verifyHmac, type ProviderDelivery } from '../provider.ts'
-import type { WorkerEnv } from '../webhook.ts'
+import type { AppEnv } from '../webhook.ts'
 
 const webhook = z.object({
   events: z.array(
@@ -28,7 +28,7 @@ const webhook = z.object({
 
 export async function line(
   request: Request,
-  env: WorkerEnv['Bindings'],
+  env: AppEnv['Bindings'],
 ): Promise<ProviderDelivery> {
   const secret = env.LINE_CHANNEL_SECRET
   if (!secret) throw new HTTPException(503, { message: 'Configure LINE_CHANNEL_SECRET first' })

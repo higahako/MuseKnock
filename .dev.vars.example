@@ -1,3 +1,2 @@
-MCP_ADMIN_TOKEN=
-CREDENTIAL_ENCRYPTION_KEY=
-MUSE_SDK_TOKEN=
+# Deprecated: MuseKnock now runs as a Node.js process and reads .env.
+# See .env.example for the current configuration template.

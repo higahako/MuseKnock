@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { Response as WorkerResponse } from 'miniflare'
 import { startPairingPage } from '../scripts/pair-browser.ts'
-import { beginPairing, uploadPairing } from '../scripts/worker-pairing.ts'
+import { beginPairing, uploadPairing } from '../scripts/instance-pairing.ts'
 import { startWorker } from './worker.ts'
 import { connect } from './mcp-client.ts'
 
@@ -24,16 +24,16 @@ test('the pairing page accepts credentials only from its local origin', async (t
   const submit = (origin: string) => fetch(page.url, {
     method: 'POST',
     headers: { Origin: origin, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ worker: 'http://example.com', admin: 'test', sdkToken, replace: false }),
+    body: JSON.stringify({ instance: 'http://example.com', admin: 'test', sdkToken, replace: false }),
   })
   assert.equal((await submit('https://example.com')).status, 403)
   assert.equal((await submit(page.url.origin)).status, 400)
 })
 
 test('a lost upload acknowledgement is resolved against the exact pairing after Bluetooth exits', async t => {
-  const worker = await startWorker(() => WorkerResponse.json({ access_token: 'access', refresh_token: 'rotated' }), blank)
-  t.after(() => worker.close())
-  const options = { worker: worker.url, admin: 'MCP_ADMIN_TOKEN-test', signal: new AbortController().signal }
+  const instance = await startWorker(() => WorkerResponse.json({ access_token: 'access', refresh_token: 'rotated' }), blank)
+  t.after(() => instance.close())
+  const options = { instance: instance.url, admin: 'MCP_ADMIN_TOKEN-test', signal: new AbortController().signal }
   const pending = await beginPairing(options)
   assert.equal(pending.state, 'awaiting_authorization')
   const device = { nodeId: pending.nodeId, sdkToken, refreshToken: 'first-pair' }
@@ -83,13 +83,13 @@ test('only the admin can provision a fresh Worker and an existing pairing surviv
     return WorkerResponse.json({ access_token: 'verified-access', refresh_token: 'verified-' + refreshes.length })
   }
   for (const stage of ['begin', 'finish', 'restart']) {
-    const worker = await startWorker(outbound, { ...blank, MCP_RECOVERY_TOKEN: 'MCP_RECOVERY_TOKEN-test' }, path)
-    const endpoint = new URL('/v1/setup/pairing', worker.url)
+    const instance = await startWorker(outbound, { ...blank, MCP_RECOVERY_TOKEN: 'MCP_RECOVERY_TOKEN-test' }, path)
+    const endpoint = new URL('/v1/setup/pairing', instance.url)
     const post = (token: string, body: unknown) => fetch(endpoint, {
       method: 'POST', headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' }, body: JSON.stringify(body),
     })
     const admin = 'MCP_ADMIN_TOKEN-test'
-    const client = await connect(new URL('/mcp', worker.url), admin)
+    const client = await connect(new URL('/mcp', instance.url), admin)
     try {
       const result = await client.callTool(begin)
       const details = result.structuredContent as Record<string, unknown>
@@ -102,7 +102,7 @@ test('only the admin can provision a fresh Worker and an existing pairing surviv
         assert.match(String(node), /^homelink-[a-f0-9]{6}$/)
         pair.nodeId = String(node)
         for (const token of ['MCP_TOKEN-test', 'MCP_RECOVERY_TOKEN-test']) {
-          const limited = await connect(new URL('/mcp', worker.url), token)
+          const limited = await connect(new URL('/mcp', instance.url), token)
           try { assert.equal((await limited.callTool(begin)).isError, true) } finally { await limited.close() }
         }
         continue
@@ -122,7 +122,7 @@ test('only the admin can provision a fresh Worker and an existing pairing surviv
       assert.equal((await post(admin, pair)).status, 204)
       assert.equal((await post(admin, { ...pair, refreshToken: 'another-refresh' })).status, 409)
       if (stage === 'restart') {
-        await worker.setFixtureChat('old-account-VM')
+        await instance.setFixtureChat('old-account-VM')
         const repair = (await client.callTool({ ...begin, arguments: { replace: true } })).structuredContent as Record<string, unknown>
         assert.equal(repair.nodeId, pair.nodeId)
         assert.match(String(repair.instructions), /npm run pair -- --replace\./)
@@ -131,7 +131,7 @@ test('only the admin can provision a fresh Worker and an existing pairing surviv
         assert.equal((await post(admin, { ...candidate, refreshToken: 'bad' })).status, 422)
         const oldChat = (await client.callTool({ name: 'list_side_chats' })).structuredContent as Record<string, unknown>
         assert.equal(oldChat.active, 'Notifications')
-        const queued = await fetch(new URL('/v1/hooks/custom', worker.url), {
+        const queued = await fetch(new URL('/v1/hooks/custom', instance.url), {
           method: 'POST', headers: { Authorization: 'Bearer HOOK_TOKEN-test' }, body: 'For the old chat only',
         })
         assert.equal(queued.status, 202)
@@ -146,7 +146,7 @@ test('only the admin can provision a fresh Worker and an existing pairing surviv
       assert.deepEqual(status.structuredContent, { deviceConfigured: true, active: null, ready: false, credentialStorageReady: true })
     } finally {
       await client.close()
-      await worker.close()
+      await instance.close()
     }
   }
   assert.deepEqual(refreshes, ['bad', 'down', 'device-refresh', 'bad', 'replacement'].map(v => 'Bearer hatch_refresh:' + v))

@@ -2,7 +2,7 @@ import { HTTPException } from 'hono/http-exception'
 import { z } from 'zod'
 import { identifier } from '../identifiers.ts'
 import { maxEventBytes, parseJson, verifyHmac, type ProviderDelivery } from '../provider.ts'
-import type { WorkerEnv } from '../webhook.ts'
+import type { AppEnv } from '../webhook.ts'
 
 const envelope = z.object({ type: z.string().min(1) })
 const creationSubtypes = new Set([undefined, 'file_share', 'me_message', 'thread_broadcast', 'bot_message'])
@@ -48,7 +48,7 @@ function summarize({ team_id, event }: z.infer<typeof eventCallback>): string {
 
 export async function slack(
   request: Request,
-  env: WorkerEnv['Bindings'],
+  env: AppEnv['Bindings'],
 ): Promise<ProviderDelivery> {
   const secret = env.SLACK_SIGNING_SECRET
   if (!secret) throw new HTTPException(503, { message: 'Configure SLACK_SIGNING_SECRET first' })

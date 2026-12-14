@@ -92,10 +92,10 @@ class Radio(NSObject, protocols=[objc.protocolNamed("CBPeripheralManagerDelegate
     def configure(self, node, sdk, direct=False, phone_address=None):
         suffix = re.fullmatch(r"homelink-([a-f0-9]{6})", node)
         if not suffix:
-            raise ValueError("Unsupported Worker node ID")
+            raise ValueError("Unsupported instance node ID")
         identity = Identity("02:00:00:" + bytes.fromhex(suffix[1]).hex(":"))
         if identity.setup_node_id != node:
-            raise ValueError("Worker identity mismatch")
+            raise ValueError("Instance identity mismatch")
         self.name = identity.ble_name
         self.central = None
         self.direct = direct
