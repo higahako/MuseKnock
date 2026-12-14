@@ -63,7 +63,7 @@ npm start            # node --env-file=.env dist/node-server.js
 - 打开浏览器设置/配置链接（链接根据 MCP 调用到达的 origin 生成，并使用 `Secure` cookie），
 - 接收 Slack、LINE、GitHub 等下述服务的 Webhook。
 
-下文用 `https://museknock.example.com` 表示这个公开实例地址。服务器从 `X-Forwarded-Proto` / `X-Forwarded-Host` 恢复公开 origin，请确保隧道或代理会设置这两个头。不要在没有 TLS 的情况下直接公开端口，并妥善保管管理令牌：即使能到达 `/mcp`，也需要有效的 Bearer 令牌，未授权请求会得到 `401`。
+下文用 `https://museknock.example.com` 表示这个公开实例地址。仅当 `.env` 中设置了 `TRUST_PROXY=1` 时，服务器才会从 `X-Forwarded-Proto` / `X-Forwarded-Host` 恢复公开 origin；只应在你自己的、会剥离客户端伪造 forwarded 头的隧道或代理之后启用，并确保它会设置这两个头。默认忽略 forwarded 头。不要在没有 TLS 的情况下直接公开端口，并妥善保管管理令牌：即使能到达 `/mcp`，也需要有效的 Bearer 令牌，未授权请求会得到 `401`。
 
 **4. 连接 Muse。** 在 Muse 的 **Settings → Connectors** 中添加一个自定义连接器。地址填 `https://museknock.example.com/mcp`，选择 Bearer 认证，在令牌栏填入 `MCP_ADMIN_TOKEN`。[Muse 连接器指南](https://www.meta.com/en-gb/help/superintelligence/1687253048996149/)
 
@@ -178,11 +178,11 @@ curl --fail-with-body "https://api.telegram.org/bot${BOT_TOKEN}/getWebhookInfo"
 
 ## 连接 Discord
 
-实例每五分钟检查一个 Discord 服务器文本频道。第一次成功检查时从最新消息开始，因此不会重播已有历史。之后每次按时间顺序最多读取十条新消息。普通消息和回复会连同作者、正文前 2,000 个字符、附件名称/大小/媒体类型一起出现在 Muse 中。转发消息还会包含原文和附件元数据。不需要公开入口。默认每条消息 fan-out 到所有已配置账号；只路由到负责账号、排除共享 bot 自己帖子的功能尚未实现，请选择可接受这一点的频道。
+实例每五分钟检查一个 Discord 服务器文本频道。第一次成功检查时从最新消息开始，因此不会重播已有历史。之后每次按时间顺序最多读取十条新消息。普通消息和回复会连同作者、正文前 2,000 个字符、附件名称/大小/媒体类型一起出现在 Muse 中。转发消息还会包含原文和附件元数据。不需要公开入口。路由按收件人进行：首行中写明的名字（可多个，例如 `Shot、Sora、`、`SnowとSoraへ`）只通知对应账号——`Muse Snow` / `Muse Shot` 只通知该账号，只有单独的 `Muse` 才通知协调者。共享 bot 的帖子必须以签名行结尾（`— Muse <名字>`，协调者为 `— Muse`）；发送者不会收到通知，无签名的共享 bot 帖子会 fallback 到协调者。发帖经由各 Muse 自己的连接器在 MuseKnock 之外进行，因此无法用帖子 message ID 记录来排除自己的帖子——签名是必需的。在 `DISCORD_HUMAN_AUTHOR_IDS` 中登记了 author ID 的真人所发的无收件人帖子会到达所有账号；其他真人的无收件人帖子只到达协调者。已见消息的编辑不会再次通知。
 
 1. 在 Discord Developer Portal 创建应用。打开 **Bot**，启用 **Message Content Intent** 并复制 bot 令牌。已验证应用需要为此 intent 获得批准。把令牌保存为 `.env` 中的 `DISCORD_BOT_TOKEN`。[Discord 消息内容访问](https://docs.discord.com/developers/events/gateway#message-content-intent)
 2. 在 **Installation** 中配置带 `bot` scope 的 **Guild Install**。打开安装链接把 bot 加入服务器，在所选频道的权限中授予 bot **View Channel** 和 **Read Message History**。在那里 bot 能读到消息的任何人都能在所选 Muse 对话中触发通知。[Discord 安装指南](https://docs.discord.com/developers/resources/application#installation-context) · [频道历史权限](https://docs.discord.com/developers/resources/message#get-channel-messages)
-3. 在 Discord 中启用 **User Settings → Advanced → Developer Mode**。右键频道选择 **Copy Channel ID**，把复制的 ID 设为 `.env` 中的 `DISCORD_CHANNEL_ID`（两个值都必填），重启实例并等待第一次轮询。发送一条消息，在下一次运行后查看 Muse。MCP 来源是 `discord`，事件类型是 `message`。更改频道 ID 会确立新的基线。
+3. 在 Discord 中启用 **User Settings → Advanced → Developer Mode**。右键频道选择 **Copy Channel ID**，把复制的 ID 设为 `.env` 中的 `DISCORD_CHANNEL_ID`（两个值都必填）。可选地，把你自己的 Discord author ID 设为 `DISCORD_HUMAN_AUTHOR_IDS`（多个可信真人用逗号分隔），把轮询间隔设为 `DISCORD_POLL_INTERVAL_SECONDS`（默认 300）。重启实例并等待第一次轮询。发送一条消息，在下一次运行后查看 Muse。MCP 来源是 `discord`，事件类型是 `message`。更改频道 ID 会确立新的基线。
 
 ## 可选的投递熔断器
 

@@ -27,6 +27,9 @@ export type MuseBindings = MuseDeviceBindings & {
   CREDENTIAL_ENCRYPTION_KEY?: string
   DISCORD_CHANNEL_ID?: string
   DISCORD_BOT_TOKEN?: string
+  DISCORD_BOT_USER_ID?: string
+  DISCORD_HUMAN_AUTHOR_IDS?: string
+  DISCORD_POLL_INTERVAL_SECONDS?: string
   MUSE_ACCOUNTS?: string
   BLUESKY_DID?: string
   BLUESKY_IDENTIFIER?: string
@@ -144,7 +147,16 @@ export class Inbox {
   }
 
   private saveRegistry() {
-    const entries: AccountRegistryEntry[] = []
+    // Preserve registry entries for labels that are not currently in
+    // MUSE_ACCOUNTS: temporarily removing a label from the config must
+    // not destroy its pairing registration, so re-adding the label
+    // restores it. Entries for configured labels are rewritten from
+    // live state (an intentional reset therefore still removes them).
+    const existing = this.ctx.storage.kv.get<AccountRegistryEntry[]>('accounts-v1') ?? []
+    const entries: AccountRegistryEntry[] = existing.filter(
+      (entry) => entry && typeof entry.label === 'string' &&
+        typeof entry.pairing === 'string' && !this.labels.includes(entry.label),
+    )
     if (this.pairing) entries.push({ label: this.primaryLabel, pairing: this.pairing })
     for (const state of this.additional.values())
       if (state.pairing) entries.push({ label: state.label, pairing: state.pairing })
@@ -560,9 +572,12 @@ export class Inbox {
     for (const state of this.additional.values()) state.queue.retractMessages(source, ids)
   }
 
-  async enqueueBatch(source: string, events: Omit<HookEvent, 'source'>[]): Promise<BatchResult> {
-    for (const event of events) {
-      const receipt = await this.enqueue({ ...event, source })
+  async enqueueBatch(
+    source: string,
+    events: (Omit<HookEvent, 'source'> & { account?: string })[],
+  ): Promise<BatchResult> {
+    for (const { account, ...event } of events) {
+      const receipt = await this.enqueue({ ...event, source }, account)
       if ('invalidBreaker' in receipt) return 'invalidBreaker'
       if ('credentialStorageUnavailable' in receipt) return 'credentialStorageUnavailable'
       if ('missingDevice' in receipt) return 'missingDevice'
@@ -599,8 +614,16 @@ export class Inbox {
     const { DISCORD_CHANNEL_ID: channel, DISCORD_BOT_TOKEN: token } = this.env
     if (!channel || !token) throw new Error('Configure DISCORD_CHANNEL_ID and DISCORD_BOT_TOKEN')
     const previous = await this.ctx.storage.get<DiscordCheckpoint>('discord-channel')
-    const checkpoint = await pollDiscord(channel, token, previous, (events) =>
-      this.enqueueBatch('discord', events),
+    const checkpoint = await pollDiscord(
+      channel, token, previous,
+      (events) => this.enqueueBatch('discord', events),
+      fetch,
+      {
+        labels: this.labels,
+        botUserId: this.env.DISCORD_BOT_USER_ID,
+        humanAuthorIds: (this.env.DISCORD_HUMAN_AUTHOR_IDS ?? '')
+          .split(',').map((id) => id.trim()).filter((id) => /^[1-9]\d{0,19}$/.test(id)),
+      },
     )
     await this.ctx.storage.put('discord-channel', checkpoint)
   }

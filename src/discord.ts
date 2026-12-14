@@ -3,8 +3,76 @@ import type { BatchResult, Delivery } from './delivery.ts'
 
 export type DiscordCheckpoint = { channelId: string; lastId?: string; retryAt?: number }
 type Enqueue = (
-  events: (Pick<Delivery, 'type' | 'text'> & { key: string })[],
+  events: (Pick<Delivery, 'type' | 'text'> & { key: string; account?: string })[],
 ) => Promise<BatchResult>
+export type DiscordRouting = {
+  labels: string[]
+  botUserId?: string
+  // Discord author IDs (snowflakes) of trusted humans, e.g. the owner.
+  // An unaddressed post from one of them reaches every account; an
+  // unaddressed post from any other human goes to the coordinator only.
+  humanAuthorIds?: string[]
+}
+
+// Shared-bot routing: several Muses post through one bot account and sign
+// posts "— Muse <Name>" (coordinator: "— Muse"). The signature is
+// REQUIRED on shared-bot posts: it is the only sender signal available,
+// because posts are made through each Muse's own connector, outside
+// MuseKnock, so MuseKnock cannot record posting message IDs to exclude
+// its own posts. An unsigned shared-bot post falls back to the
+// coordinator ('muse'), which can bounce back to a sender who forgot
+// to sign.
+//
+// Addressees are named in the opening line only ("Shot、…",
+// "Shot、Sora、…", "SnowとSoraへ" — multiple addressees are allowed);
+// names mentioned later in the body are references, not addressees.
+// Longest match wins: "Muse Snow" / "Muse Shot" address only that
+// account, and only a standalone "Muse" addresses the coordinator.
+// The sender (from the trailing signature line) is never notified.
+export function routeDiscordMessage(
+  content: string,
+  author: { id: string; bot?: boolean },
+  routing: DiscordRouting,
+): string[] {
+  const labels = routing.labels.map((l) => l.toLowerCase())
+  // Only a signature that is the whole final line counts. A signature
+  // inside a quote or forward ("> — Muse Shot", or mid-line) must not
+  // be mistaken for the sender.
+  const signature = content.match(
+    /(?:^|\n)[ \t]*[—-]\s*Muse(?:\s+([A-Za-z][A-Za-z0-9_-]*))?[ \t]*\n?$/,
+  )
+  const sender = signature
+    ? (signature[1]?.toLowerCase() ?? 'muse')
+    : undefined
+  const body = signature ? content.slice(0, signature.index) : content
+  const opening = body.split('\n', 1)[0]
+  const addressed = new Set<string>()
+  if (/全員へ|みんなへ|各位/.test(opening)) labels.forEach((l) => addressed.add(l))
+  for (const label of labels) {
+    if (label === 'muse') continue
+    // "Muse <Name>" and a bare "<Name>" both address that account.
+    if (new RegExp(`\\b(?:Muse\\s+)?${label}(?=[、とへさん：:\\s]|$)`, 'i').test(opening))
+      addressed.add(label)
+  }
+  // Standalone "Muse" (not "Muse <Name>") addresses the coordinator.
+  // The lookahead requires an addressee separator right after "Muse"
+  // (not whitespace), so the "Muse" in "Muse Snow" never matches.
+  if (labels.includes('muse') && /\bMuse(?=[、とへさん：:]|$)/.test(opening))
+    addressed.add('muse')
+  if (addressed.size) {
+    if (sender) addressed.delete(sender)
+    return labels.filter((l) => addressed.has(l))
+  }
+  const fromSharedBot = author.bot === true ||
+    (routing.botUserId !== undefined && author.id === routing.botUserId)
+  if (fromSharedBot)
+    return labels.includes('muse') && sender !== 'muse' ? ['muse'] : []
+  // Humans are identified by author ID allowlist, never by username
+  // (display names can change or be impersonated).
+  if ((routing.humanAuthorIds ?? []).includes(author.id))
+    return labels.filter((l) => l !== sender)
+  return labels.includes('muse') && sender !== 'muse' ? ['muse'] : []
+}
 type Transport = (url: URL, init: RequestInit) => Promise<Response>
 const snowflake = z.string().regex(/^[1-9]\d{0,19}$/)
 const messageBody = z.object({
@@ -21,7 +89,7 @@ const message = messageBody.extend({
   id: snowflake,
   channel_id: snowflake,
   type: z.number().int(),
-  author: z.object({ id: snowflake, username: z.string().max(80) }),
+  author: z.object({ id: snowflake, username: z.string().max(80), bot: z.boolean().optional() }),
   message_reference: z.object({ type: z.number().int().optional() }).optional(),
   message_snapshots: z.array(z.object({ message: messageBody })).optional(),
 })
@@ -55,6 +123,7 @@ export async function pollDiscord(
   saved: DiscordCheckpoint | undefined,
   enqueue: Enqueue,
   fetchPage: Transport = fetch,
+  routing?: DiscordRouting,
 ): Promise<DiscordCheckpoint> {
   if (!snowflake.safeParse(channelId).success || !botToken || /\s/.test(botToken)) {
     throw new Error('Invalid Discord channel or bot token')
@@ -107,13 +176,15 @@ export async function pollDiscord(
     if (history.some((m) => m.channel_id !== channelId))
       throw new Error('Unexpected Discord channel')
     const boundary = BigInt(state.lastId)
-    // Discord returns each page newest first; advance only after enqueueing it in order.
+    // Discord returns each page newest first. Only messages newer than
+    // the watermark are notified: edits to already-seen messages do
+    // not re-notify (their IDs stay at or below the watermark).
     const fresh = history.reverse().filter((m) => BigInt(m.id) > boundary)
     const events = fresh
       .filter((m) => m.type === 0 || m.type === 19)
-      .map((m) => {
+      .flatMap((m) => {
         const forward = m.message_reference?.type === 1 ? m.message_snapshots?.[0]?.message : undefined
-        return {
+        const event = {
           key: m.id,
           type: 'message',
           text: JSON.stringify({
@@ -124,7 +195,15 @@ export async function pollDiscord(
             forwarded: forward && summarizeBody(forward, m),
           }),
         }
+        if (!routing) return [event]
+        return routeDiscordMessage(m.content, m.author, routing)
+          .map((account) => ({ ...event, account }))
       })
+    // Each event's key is the Discord message ID; the delivery queue
+    // deduplicates per destination, so re-polling the same page (e.g.
+    // after a restart) cannot notify an account twice. The watermark
+    // advances only after the enqueue is accepted; on 'limited' or an
+    // enqueue failure the old checkpoint is kept and the page retried.
     if (events.length && (await enqueue(events)) !== 'accepted') return state
     return { channelId, lastId: fresh.at(-1)?.id ?? state.lastId }
   } catch (error) {

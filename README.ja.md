@@ -63,7 +63,7 @@ npm start            # node --env-file=.env dist/node-server.js
 - ブラウザのセットアップ・設定リンクを開く（リンクは MCP 呼び出しが届いた origin から作られ、`Secure` クッキーを使います）
 - Slack、LINE、GitHub など下記のサービスから Webhook を受ける
 
-以下では、その公開インスタンスURLを `https://museknock.example.com` と書きます。サーバは `X-Forwarded-Proto` / `X-Forwarded-Host` から公開 origin を復元するので、トンネルやプロキシがこれらを付けるようにしてください。TLS なしでポートを直接公開せず、管理トークンは秘密にしてください。`/mcp` に到達できても有効な Bearer トークンが必要で、無認証は `401` になります。
+以下では、その公開インスタンスURLを `https://museknock.example.com` と書きます。サーバは `.env` に `TRUST_PROXY=1` がある場合のみ `X-Forwarded-Proto` / `X-Forwarded-Host` から公開 origin を復元します。クライアント由来の forwarded ヘッダを除去する自分のトンネル／プロキシ経由のときだけ有効化し、そのプロキシがこれらを付けるようにしてください。既定では forwarded ヘッダは無視されます。TLS なしでポートを直接公開せず、管理トークンは秘密にしてください。`/mcp` に到達できても有効な Bearer トークンが必要で、無認証は `401` になります。
 
 **4. Muse を接続する。** Muse の **Settings → Connectors** でカスタムコネクタを1つ追加します。URL は `https://museknock.example.com/mcp`、認証は Bearer を選び、トークン欄に `MCP_ADMIN_TOKEN` を入れます。[Muse コネクタガイド](https://www.meta.com/en-gb/help/superintelligence/1687253048996149/)
 
@@ -178,11 +178,11 @@ Muse チャットを選択した後、下記のどちらかまたは両方を `.
 
 ## Discord を接続する
 
-インスタンスは Discord サーバのテキストチャンネル1つを5分ごとに確認します。初回確認成功時は最新メッセージから開始するので、既存履歴は再生されません。以降は1回に最大10件の新規メッセージを古い順に読みます。通常メッセージと返信は、投稿者、本文の先頭2,000文字、添付ファイル名・サイズ・メディア種別とともに Muse に届きます。転送メッセージでは元の本文と添付メタデータも含まれます。公開入口は不要です。既定では各メッセージが設定済み全アカウントへ fan-out します。担当アカウントだけへの絞り込みや、共有 bot 自身の投稿の除外は未実装なので、それで問題ないチャンネルを選んでください。
+インスタンスは Discord サーバのテキストチャンネル1つを5分ごとに確認します。初回確認成功時は最新メッセージから開始するので、既存履歴は再生されません。以降は1回に最大10件の新規メッセージを古い順に読みます。通常メッセージと返信は、投稿者、本文の先頭2,000文字、添付ファイル名・サイズ・メディア種別とともに Muse に届きます。転送メッセージでは元の本文と添付メタデータも含まれます。公開入口は不要です。振り分けは宛名で行います。先頭行の名前（複数宛名可。例: `Shot、Sora、`、`SnowとSoraへ`）の担当だけに通知し、`Muse Snow` / `Muse Shot` はその担当だけ、単独の `Muse` のときだけ統括へ通知します。共有 bot の投稿は末尾の署名行（`— Muse <名前>`、統括は `— Muse`）が必須で、送信者自身には通知されません。署名なしの共有 bot 投稿は統括へ fallback します。投稿は各 Muse の connector 経由で MuseKnock の外で行われるため、投稿 message ID の記録による自己除外は併用できず、署名が必須です。`DISCORD_HUMAN_AUTHOR_IDS` に author ID を登録した人間の宛名なし投稿は全アカウントへ、それ以外の人間の宛名なし投稿は統括のみへ届きます。既読メッセージの編集では再通知しません。
 
 1. Discord Developer Portal でアプリケーションを作ります。**Bot** を開き、**Message Content Intent** を有効にして bot トークンをコピーします。認証済みアプリではこの intent に承認が必要です。トークンを `.env` の `DISCORD_BOT_TOKEN` に保存します。[Discord message content access](https://docs.discord.com/developers/events/gateway#message-content-intent)
 2. **Installation** で `bot` スコープの **Guild Install** を設定します。インストールリンクを開いて bot をサーバに追加し、選んだチャンネルの権限で bot に **View Channel** と **Read Message History** を与えます。そこで bot が読むメッセージの投稿者は誰でも、選択中の Muse チャットへ通知を発生させられます。[Discord installation guide](https://docs.discord.com/developers/resources/application#installation-context) · [Channel history permissions](https://docs.discord.com/developers/resources/message#get-channel-messages)
-3. Discord で **User Settings → Advanced → Developer Mode** を有効にします。チャンネルを右クリックして **Copy Channel ID** を選び、コピーした ID を `.env` の `DISCORD_CHANNEL_ID` に設定します（両方の値が必要です）。インスタンスを再起動し、初回ポーリングを待ってください。メッセージを送り、次回実行後に Muse を確認します。MCP の通知元は `discord`、イベント種別は `message` です。チャンネルIDを変えると新しい開始位置になります。
+3. Discord で **User Settings → Advanced → Developer Mode** を有効にします。チャンネルを右クリックして **Copy Channel ID** を選び、コピーした ID を `.env` の `DISCORD_CHANNEL_ID` に設定します（両方の値が必要です）。任意で、自分の Discord author ID を `DISCORD_HUMAN_AUTHOR_IDS`（信頼する人間が複数ならカンマ区切り）、ポーリング間隔を `DISCORD_POLL_INTERVAL_SECONDS`（既定300）に設定できます。インスタンスを再起動し、初回ポーリングを待ってください。メッセージを送り、次回実行後に Muse を確認します。MCP の通知元は `discord`、イベント種別は `message` です。チャンネルIDを変えると新しい開始位置になります。
 
 ## 配信サーキットブレーカー（任意）
 

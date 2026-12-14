@@ -13,6 +13,14 @@ test('account config: labels, tokens, node ids, no fixed limit', () => {
   assert.deepEqual(accountLabels(env),
     ['snow', 'sora', 'shot', 'muse', 'sage', 'extra6', 'extra7'])
   assert.deepEqual(accountLabels({}), ['default'])
+  assert.deepEqual(accountLabels({ MUSE_ACCOUNTS: 'snow,sora,shot,sage,muse' }),
+    ['snow', 'sora', 'shot', 'sage', 'muse'])
+  // Invalid labels and env-var collisions are startup errors, never
+  // silently dropped (which would quietly shrink the account set).
+  assert.throws(() => accountLabels({ MUSE_ACCOUNTS: 'snow,Bad Label' }), /Invalid/)
+  assert.throws(() => accountLabels({ MUSE_ACCOUNTS: '!!!' }), /Invalid/)
+  assert.throws(() => accountLabels({ MUSE_ACCOUNTS: 'snow,a-b,a_b' }), /collide/)
+  assert.throws(() => accountLabels({ MUSE_ACCOUNTS: 'snow,snow' }), /Duplicate/)
   assert.equal(sdkTokenFor({ MUSE_SDK_TOKEN: 'a' }, 'snow', 'snow'), 'a')
   assert.equal(sdkTokenFor({ MUSE_SDK_TOKEN_SORA: 'b' }, 'sora', 'snow'), 'b')
   // Primary keeps the historical node id; others are distinct and valid.
@@ -74,4 +82,30 @@ test('inbox exposes all configured accounts and guards unknown labels', async ()
   // Pairing state per account.
   assert.equal(inbox.beginPairing(false, 'shot').state, 'awaiting_authorization')
   assert.equal(inbox.beginPairing(false, 'nope').state, 'unavailable')
+})
+
+test('registry preserves pairings for labels removed from MUSE_ACCOUNTS', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'museknock-registry-'))
+  const storage = new NodeStorage(join(dir, 'test.db'))
+  storage.kv.put('accounts-v1', [
+    { label: 'snow', pairing: 'pairing-snow' },
+    { label: 'extra', pairing: 'pairing-extra' },
+  ])
+  const env = { CREDENTIAL_ENCRYPTION_KEY: '0'.repeat(64) } as any
+  // 'extra' is not configured this run; its entry must survive.
+  const inbox = new Inbox(
+    { storage, id: { toString: () => 'personal-node' } },
+    { ...env, MUSE_ACCOUNTS: 'snow' },
+  )
+  await inbox.ready
+  assert.deepEqual(storage.kv.get('accounts-v1'),
+    [{ label: 'extra', pairing: 'pairing-extra' }])
+  // Re-adding the label picks the preserved pairing back up.
+  const restored = new Inbox(
+    { storage, id: { toString: () => 'personal-node' } },
+    { ...env, MUSE_ACCOUNTS: 'snow,extra' },
+  )
+  await restored.ready
+  assert.deepEqual(storage.kv.get('accounts-v1'),
+    [{ label: 'extra', pairing: 'pairing-extra' }])
 })

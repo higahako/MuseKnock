@@ -167,3 +167,111 @@ test('Discord keeps both portions of a large forward within the notification byt
     ...message(ids[1]), ...body, message_reference: { type: 1 }, message_snapshots: [{ message: body }],
   }]))
 })
+
+import { routeDiscordMessage } from '../src/discord.ts'
+const routing = {
+  labels: ['snow', 'sora', 'shot', 'sage', 'muse'],
+  botUserId: '999',
+  humanAuthorIds: ['123'],
+}
+const bot = { id: '999', bot: true }
+test('Discord routing: addressed account only, sender excluded', () => {
+  assert.deepEqual(routeDiscordMessage('Shot、レビューお願い\n— Muse Snow', bot, routing), ['shot'])
+  assert.deepEqual(routeDiscordMessage('SnowとSoraへ\n— Muse', bot, routing), ['snow', 'sora'])
+  // Multiple addressees in the opening line are allowed.
+  assert.deepEqual(routeDiscordMessage('Shot、Sora、確認を\n— Muse Snow', bot, routing),
+    ['sora', 'shot'])
+  assert.deepEqual(routeDiscordMessage('Muse、確認を\n— Muse Shot', bot, routing), ['muse'])
+  assert.deepEqual(routeDiscordMessage('Muse Snowへ。Snow自身の投稿\n— Muse Snow', bot, routing), [])
+  assert.deepEqual(routeDiscordMessage('全員へ連絡\n— Muse', bot, routing),
+    ['snow', 'sora', 'shot', 'sage'])
+  // "全員へ" later in the body is a reference, not an addressee.
+  assert.deepEqual(routeDiscordMessage('報告です\n全員へ共有済み\n— Muse Snow', bot, routing),
+    ['muse'])
+  // Unaddressed shared-bot report goes to the coordinator only.
+  assert.deepEqual(routeDiscordMessage('完了報告です\n— Muse Snow', bot, routing), ['muse'])
+  assert.deepEqual(routeDiscordMessage('調整します\n— Muse', bot, routing), [])
+  // Names after the opening line are references, not addressees.
+  assert.deepEqual(routeDiscordMessage('Shot、本文でSnowに触れても宛先はShotだけ\n— Muse', bot, routing), ['shot'])
+})
+
+test('Discord routing: longest match, standalone Muse only for coordinator', () => {
+  // "Muse <Name>" must not also notify the coordinator.
+  assert.deepEqual(routeDiscordMessage('Muse Snowへ確認\n— Muse Shot', bot, routing), ['snow'])
+  assert.deepEqual(routeDiscordMessage('Muse Shot、Muse Soraへ\n— Muse', bot, routing),
+    ['sora', 'shot'])
+  assert.deepEqual(routeDiscordMessage('Muse Snow、Museへ\n— Muse Shot', bot, routing),
+    ['snow', 'muse'])
+  assert.deepEqual(routeDiscordMessage('Museへ確認\n— Muse Snow', bot, routing), ['muse'])
+})
+
+test('Discord routing: signature is the final line only', () => {
+  // A quoted signature must not be mistaken for the sender: the real
+  // sender is Snow, so Shot is still notified.
+  assert.deepEqual(
+    routeDiscordMessage('Shot、引用します\n> — Muse Shot\n— Muse Snow', bot, routing),
+    ['shot'])
+  // A signature-like ending inside a quote, with no real signature,
+  // does not exclude Shot either.
+  assert.deepEqual(
+    routeDiscordMessage('Shot、転載です\n> 前回の結論 — Muse Shot', bot, routing),
+    ['shot'])
+})
+
+test('Discord routing: human allowlist by author ID', () => {
+  const owner = { id: '123' }
+  const stranger = { id: '456' }
+  // Allowlisted human, unaddressed: everyone.
+  assert.deepEqual(routeDiscordMessage('おはよう', owner, routing),
+    ['snow', 'sora', 'shot', 'sage', 'muse'])
+  // Non-allowlisted human, unaddressed: coordinator only.
+  assert.deepEqual(routeDiscordMessage('おはよう', stranger, routing), ['muse'])
+  // Addressed posts reach only the addressee, whoever wrote them.
+  assert.deepEqual(routeDiscordMessage('Shot、お願い', stranger, routing), ['shot'])
+  assert.deepEqual(routeDiscordMessage('Shot、お願い', owner, routing), ['shot'])
+  // Without an allowlist configured, no human fans out to everyone.
+  assert.deepEqual(
+    routeDiscordMessage('おはよう', owner, { labels: routing.labels, botUserId: '999' }),
+    ['muse'])
+})
+
+test('Discord routing: dedup keys, watermark after acceptance, edits do not re-notify', async () => {
+  const rows = [
+    { ...message(ids[1], 'Shot、Sora、確認を\n— Muse Snow'), edited_timestamp: null },
+    { ...message(ids[2], 'Snowへ\n— Muse Shot'), edited_timestamp: null },
+  ]
+  const state = { channelId: channel, lastId: ids[0] }
+  const batches: any[] = []
+  const saved = await pollDiscord(channel, token, state, async (events) => {
+    batches.push(events)
+    return 'accepted'
+  }, history(rows), routing)
+  assert.equal(saved.lastId, ids[2])
+  // One event per destination, all keyed by the Discord message ID so
+  // the queue deduplicates per destination on a re-poll.
+  assert.deepEqual(
+    batches[0].map((e: any) => [e.key, e.account]),
+    [[ids[1], 'sora'], [ids[1], 'shot'], [ids[2], 'snow']])
+  // Enqueue not accepted: watermark does not advance.
+  assert.deepEqual(
+    await pollDiscord(channel, token, state, async () => 'limited', history(rows), routing),
+    state)
+  // Enqueue failure: poll rejects, checkpoint is not advanced by caller.
+  await assert.rejects(pollDiscord(channel, token, state, async () => {
+    throw new Error('queue unavailable')
+  }, history(rows), routing))
+  // An edited already-seen message (ID at/below the watermark) is not
+  // re-notified; only genuinely new messages are delivered.
+  const edited = [
+    { ...message(ids[1], 'Shot、編集後の本文\n— Muse Snow'),
+      edited_timestamp: '2026-12-15T00:00:00.000Z' },
+    { ...message(ids[3], 'Soraへ\n— Muse Snow'), edited_timestamp: null },
+  ]
+  const seen: string[] = []
+  const after = await pollDiscord(
+    channel, token, { channelId: channel, lastId: ids[2] },
+    async (events) => { seen.push(...events.map((e) => e.key)); return 'accepted' },
+    history(edited), routing)
+  assert.deepEqual(seen, [ids[3]])
+  assert.equal(after.lastId, ids[3])
+})
