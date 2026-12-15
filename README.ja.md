@@ -5,7 +5,7 @@
 
 ![Slack knocks on the door as X, LINE, and Telegram wait with envelopes. Muse opens the door.](assets/museknock-doorstep.webp)
 
-MuseKnock（改造版）は、Android スマートフォン（Termux などの環境）で常駐させることを主眼に置いた、自分で動かす小さな Node.js サーバです。Node.js が動くミニPCや自宅サーバでも動かせます。特定機種専用ではありません。Webhook を受け取り、Discord と Bluesky をポーリングし、既存の Muse サイドチャットへ通知を届けます。1つのインスタンスで複数の Muse アカウントを同時に扱えます。Webhook 等の通知は各アカウントの選択中サイドチャットへ fan-out（全員へ1件ずつ）され、Discord の通知は宛名で担当アカウントへ振り分けられます。投稿先は、Muse が発行する一時的な設定リンクからブラウザで選べます。
+MuseKnock（改造版）は、Android スマートフォン（Termux などの環境）で常駐させることを主眼に置いた、自分で動かす小さな Node.js サーバです。Node.js が動くミニPCや自宅サーバでも動かせます。特定機種専用ではありません。Discord と Bluesky をポーリングし、既存の Muse サイドチャットへ通知を届けます。公開入口なしの構成では Webhook を直接は受け取りません。Webhook は Discord のチャンネルへ投げ（Discord のチャンネル Webhook を使う）、MuseKnock がそのチャンネルをポーリングして拾い、サイドチャットへ通知します。直接の Webhook 受信も実装されていますが、自分の公開 HTTPS 入口を用意した場合のみ使えます（後述）。1つのインスタンスで複数の Muse アカウントを同時に扱えます。通知は各アカウントの選択中サイドチャットへ fan-out（全員へ1件ずつ）され、Discord チャンネルの投稿（Discord 経由で中継された Webhook を含む）は宛名で担当アカウントへ振り分けられます。投稿先は、Muse が発行する一時的な設定リンクからブラウザで選べます。
 
 ホスト型のデプロイ先はなく、既定では公開入口もありません。サーバは `127.0.0.1:8787` のみで待ち受け、キューと暗号化した認証情報をローカルの SQLite ファイル（`node:sqlite`）に保存します。動かしている端末が起きていれば、メインのコンピュータを切っていても通知は届きます。
 
@@ -13,7 +13,7 @@ MuseKnock（改造版）は、Android スマートフォン（Termux などの�
 
 ```mermaid
 flowchart LR
-    hooks["Slack · X · LINE · …"] -->|自分のトンネル経由の Webhook| inbox
+    hooks["Slack · X · LINE · …"] -->|DiscordチャンネルへWebhook| feeds
     feeds["Discord · Bluesky"] -->|5分ごとにポーリング| inbox
     subgraph device["自分の常駐端末（Node.js）"]
         poll["ソース検知（5分間隔）"]
@@ -31,7 +31,8 @@ flowchart LR
 
 できること:
 
-- Webhook（Slack、LINE、Telegram、GitHub、X、汎用 Bearer Webhook など）を受け取り、既存の Muse サイドチャットへ通知する
+- Webhook を Discord 経由で取り込む：送信元（Slack、LINE、Telegram、GitHub、X、汎用 Webhook など）を監視チャンネルの Discord チャンネル Webhook へ向けると、MuseKnock がそのチャンネルをポーリングして投稿を拾い、既存の Muse サイドチャットへ通知する。公開入口は不要（送信元が Discord 互換形式で投げられること、または変換する中継があることが前提）
+- Webhook をインスタンスで直接受け取るのは、自分の公開 HTTPS 入口（Cloudflare Tunnel、Tailscale Funnel、その他のトンネル／リバースプロキシ）を用意した場合のみ。公開入口なしでは直接受信はできない
 - Discord のテキストチャンネル1つと Bluesky（公開投稿／アカウント通知）をポーリングして通知する。公開入口は不要
 - 1つのインスタンスで複数の Muse アカウントを同時に扱う（アカウント数の上限なし、アカウントごとのプロセス不要）
 - Discord では先頭行の宛名で担当アカウントへ振り分ける（複数宛名可、「全員へ」明示で全員、宛名なしは統括のみ）
@@ -44,12 +45,32 @@ flowchart LR
 
 できないこと:
 
-- ホスト型サービスではない。常駐端末、電源、ネットワーク、（Webhook や MCP 接続に必要な場合は）自分のトンネル／リバースプロキシは自分で用意・維持する必要がある
+- ホスト型サービスではない。常駐端末、電源、ネットワークは自分で用意・維持する必要がある。Webhook の直接受信や MCP 接続には、インスタンス自体は localhost のみで待ち受けるため、追加で自分のトンネル／リバースプロキシが必要
 - Muse の新しいチャットを作ったり、メインの Muse チャットへ直接投稿したりはしない。届け先は既存のサイドチャット（アカウントごとに選択中1つ）
 - Discord への投稿はしない（読み取り専用のポーリング）。監視できるのは設定した1チャンネルだけで、リアルタイムの Gateway 接続ではなくポーリング間隔分の遅延がある
 - 既読メッセージの編集では再通知しない。初回ポーリング以前の履歴も再生しない
 - 端末が停止・スリープ・圏外の間は通知を受け取れない。Android の省電力設定でプロセスが止められる場合があるため、常駐の維持は端末側の設定に依存する
 - Muse 側の非公開認証 API や Gadget SDK の仕様変更には追随を保証しない。認可には各アカウントの SDK トークンとブラウザでの本人確認が必要
+
+
+### Discord 以外のサービスは？（公開入口なしの場合）
+
+「公開入口なし」とは、Pixel から外向きに接続するだけ（ポーリング、ロングポーリング、WebSocket、ストリーミング）で受け取る形です。サービス側がこちらへ POST してくる Webhook は、そのままでは受け取れません。
+
+| サービス | 公開入口なしで可能か | 状態 |
+|---|---|---|
+| Discord（Bot ポーリング） | 可能 | **対応済み**（現行の検知方式） |
+| Bluesky（公開投稿／アカウント通知のポーリング） | 可能 | **対応済み** |
+| Telegram（Bot API `getUpdates` ロングポーリング） | 方式上可能（Webhook と排他。公開 URL 不要） | 未実装 |
+| Slack（Socket Mode、WebSocket） | 方式上可能（公開 Request URL 不要。ただし Socket Mode アプリは Slack Marketplace に出せない） | 未実装 |
+| GitHub（REST API ポーリング：notifications／issues／pulls 等） | 方式上可能（Webhook より遅延・API 消費増。Events API はリアルタイム用途向けでない） | 未実装 |
+| Mastodon（Streaming API、WebSocket／SSE） | 方式上可能 | 未実装 |
+| Matrix（`/sync` ロングポーリング） | 方式上可能 | 未実装 |
+| X（Filtered Stream／Activity の永続ストリーム、または検索ポーリング） | 方式上可能だが有料 API 前提。Webhook 方式は公開 HTTPS URL が必須 | 未実装 |
+| LINE（Messaging API） | **不可**。受信は Webhook 前提で、メッセージ取得のポーリング API がない。公開入口か、Discord 経由等の中継が必要。なお LINE Notify は 2025-03-31 で終了済み | 直接受信は公開入口ありの場合のみ実装済み |
+| Slack／GitHub／Telegram 等の Webhook 直接受信、汎用 Bearer Webhook | **不可**（公開 HTTPS 入口が必須） | 公開入口ありの場合のみ実装済み |
+
+つまり LINE のように Webhook 受信前提のサービスは、Discord のチャンネル Webhook へ投げて Discord 経由で拾うか、自分の公開入口を用意する必要があります。Telegram や Slack のように外向き接続の受け取り口を持つサービスは、実装すれば Discord Bot なしでも公開入口なしで使えます。
 
 
 ### 構成と前提（この改造版の実運用）
@@ -58,6 +79,7 @@ flowchart LR
 - Muse Gadget の API キー（SDK トークン）がアカウントごとに必要です。ブラウザでの認可とトークン更新に使います。
 - Discord 検知には Discord の Bot が必要です。Bot トークンと監視チャンネル ID を設定し、Bot がそのチャンネルを読める権限を持ちます。
 - 複数の Muse は Discord のチャンネルで会話・連携しています。共有 Bot アカウントから署名（`— Muse <名前>`）付きで投稿し、MuseKnock が先頭行の宛名と署名で担当アカウントへ振り分けます。MuseKnock 自体は Discord へ投稿しません。
+- この構成で外部 Webhook はスマホではなく Discord へ投げます。送信元が Discord のチャンネル Webhook へ投稿し、スマホがそのチャンネルをポーリングして拾い、Muse のサイドチャットへ転送します。Cloudflare や Tailscale Funnel などの公開入口は使いません。
 
 ## クイックスタート
 
@@ -93,7 +115,7 @@ npm start            # node --env-file=.env dist/node-server.js
 
 - Muse に管理コネクタを登録する（Muse は外から `<インスタンスURL>/mcp` へ接続します）
 - ブラウザのセットアップ・設定リンクを開く（リンクは MCP 呼び出しが届いた origin から作られ、`Secure` クッキーを使います）
-- Slack、LINE、GitHub など下記のサービスから Webhook を受ける
+- Slack、LINE、GitHub など下記のサービスから Webhook を直接受ける（公開入口がない場合は、それらの Webhook を Discord チャンネルへ投げ、Discord ポーリングで拾う形にする）
 
 以下では、その公開インスタンスURLを `https://museknock.example.com` と書きます。サーバは `.env` に `TRUST_PROXY=1` がある場合のみ `X-Forwarded-Proto` / `X-Forwarded-Host` から公開 origin を復元します。クライアント由来の forwarded ヘッダを除去する自分のトンネル／プロキシ経由のときだけ有効化し、そのプロキシがこれらを付けるようにしてください。既定では forwarded ヘッダは無視されます。TLS なしでポートを直接公開せず、管理トークンは秘密にしてください。`/mcp` に到達できても有効な Bearer トークンが必要で、無認証は `401` になります。
 
@@ -132,7 +154,7 @@ unset MUSEKNOCK_ADMIN_TOKEN
 2. 自動登録に失敗した場合は「MuseKnock の設定リンクを作って」と依頼します。リンクを開き、`YOUR-EXISTING-SESSION-ID` を `builds` として登録して選択します。使い捨てリンクで開くブラウザセッションの有効期限は10分です。MuseKnock は保存前に Muse でチャットの存在を確認します。リンクは非公開にしてください。[Gadget SDK のサイドチャット](https://github.com/facebookincubator/muse-gadget-sdk/blob/e17081a45941415d483642dbe21c2a2e6ef85a13/linux/README.md)
 3. 「テスト通知を1件送って受信を確認して」。Muse が新しい UUID を `requestId` として `send_test_notification` を呼び、返ってきた受付IDで `get_delivery_status` を確認します。状態が `sent` なら選択中のチャットを見てください。同じテストの再試行では同じ request ID を使います。
 
-**7. イベント送信元を接続する。** Slack、LINE、Twilio、Telegram、WeCom、GitHub、X は[サービスを直接接続する](#サービスを直接接続する)を、Bluesky と Discord は [Bluesky を接続する](#bluesky-を接続する)と [Discord を接続する](#discord-を接続する)を見てください。ポーリング型は公開入口不要、Webhook 型は必要です。カスタム Bearer ヘッダーを付けられる送信元には下記の汎用 Webhook を使います。
+**7. イベント送信元を接続する。** 公開入口がない場合、Webhook は Discord 経由です。監視する Discord チャンネルに Webhook を作り（チャンネル設定 → 連携サービス → ウェブフック）、送信元サービスをその Discord Webhook URL へ向けます。MuseKnock がチャンネルをポーリングして投稿を拾い、サイドチャットへ転送します。送信元が Discord 互換形式で投げられること、または変換する中継が必要です。Bluesky と Discord のポーリングは [Bluesky を接続する](#bluesky-を接続する)と [Discord を接続する](#discord-を接続する)を見てください。自分の公開 HTTPS 入口を運用する場合のみ、サービスからインスタンスへ直接 Webhook を投げられます（[サービスを直接接続する](#サービスを直接接続する)）。
 
 汎用 Webhook には、まず別のランダムな `HOOK_TOKEN` を `.env` に追加して再起動します。読み取り専用 MCP コネクタには別の任意値 `MCP_TOKEN` を使います。役割ごとに違うトークンにしてください。
 
@@ -156,6 +178,8 @@ MUSE_SDK_TOKEN_LABEL3=<3つ目のアカウントのトークン>
 配送は既定で fan-out します。受理した通知は設定済みアカウントごとに、そのアカウントの選択中サイドチャットへ1件ずつキューされ、1アカウントの失敗や拒否が他を止めることはありません。`account` 引数を持つ MCP ツール（`create_browser_setup_link`、`begin_muse_pairing`、`list_side_chats`）はそのアカウントを対象にします。`send_test_notification` は `account` 省略時に全アカウント、`account` 指定時にそのアカウントだけをテストします。ブラウザ設定ページが扱うのは主アカウントのチャットと共有の通知元ルールです。追加アカウントの投稿先はブラウザセットアップで登録されたチャットです。
 
 ## サービスを直接接続する
+
+この節は、公開 HTTPS 入口（自分の Cloudflare Tunnel、Tailscale Funnel、その他のトンネル／リバースプロキシ）がある構成専用です。公開入口がなければインスタンスは Webhook を直接受け取れません。その場合は上記手順7のとおり、Discord のチャンネル Webhook へ投げてください。
 
 サービスの値を `.env` に追加してインスタンスを再起動し、下記のパスを公開 HTTPS インスタンスURLに登録します。各エンドポイントはサービス自身の認証を使います。`HOOK_TOKEN` は `/v1/hooks/custom` 専用にしてください。
 

@@ -5,7 +5,7 @@
 
 ![Slack knocks on the door as X, LINE, and Telegram wait with envelopes. Muse opens the door.](assets/museknock-doorstep.webp)
 
-MuseKnock（此改造版）是一个由你自己运行的小型 Node.js 服务器，主要面向常开的 Android 手机（例如在 Termux 环境中）；也能在装有 Node.js 的迷你电脑或家庭服务器上运行，并不限定于某一机型。它接收 Webhook、轮询 Discord 和 Bluesky，并把通知投递到已有的 Muse 侧边对话。一个实例可以同时服务多个 Muse 账号：Webhook 通知 fan-out 到各账号所选的侧边对话，Discord 通知则按首行收件人路由到对应账号。Muse 会签发临时设置链接，你可以在浏览器中选择每个目标对话。
+MuseKnock（此改造版）是一个由你自己运行的小型 Node.js 服务器，主要面向常开的 Android 手机（例如在 Termux 环境中）；也能在装有 Node.js 的迷你电脑或家庭服务器上运行，并不限定于某一机型。它轮询 Discord 和 Bluesky，并把通知投递到已有的 Muse 侧边对话。在没有公开入口的构成下，它并不直接接收 Webhook：把 Webhook 投到 Discord 频道（使用 Discord 频道 Webhook），MuseKnock 轮询该频道拾取帖子，再通知到侧边对话。直接接收 Webhook 也有实现，但仅当你自备公开 HTTPS 入口时才能使用（见下文）。一个实例可以同时服务多个 Muse 账号：通知 fan-out 到各账号所选的侧边对话，Discord 频道帖子（包括经 Discord 中继的 Webhook）则按首行收件人路由到对应账号。Muse 会签发临时设置链接，你可以在浏览器中选择每个目标对话。
 
 它没有托管部署，默认也没有公开入口。服务器只监听 `127.0.0.1:8787`，队列和加密后的凭据保存在本地 SQLite 文件（`node:sqlite`）中。只要运行它的设备保持开机，即使你的主力电脑关机，通知也能送达。
 
@@ -13,7 +13,7 @@ MuseKnock（此改造版）是一个由你自己运行的小型 Node.js 服务�
 
 ```mermaid
 flowchart LR
-    hooks["Slack · X · LINE · …"] -->|经你自己的隧道传入的 Webhook| inbox
+    hooks["Slack · X · LINE · …"] -->|Webhook 投到 Discord 频道| feeds
     feeds["Discord · Bluesky"] -->|每 5 分钟轮询| inbox
     subgraph device["你的常开设备（Node.js）"]
         poll["来源轮询（每 5 分钟）"]
@@ -34,12 +34,14 @@ flowchart LR
 - 每个账号都需要 Muse Gadget API 密钥（SDK 令牌），用于浏览器授权和令牌刷新。
 - Discord 检测需要一个 Discord Bot：配置其 Bot 令牌和要监视的频道 ID，且该 Bot 需有读取该频道的权限。
 - 多个 Muse 在 Discord 频道中对话与协作，通过共享 Bot 账号带签名（`— Muse <name>`）发帖；MuseKnock 按首行收件人和签名路由。MuseKnock 本身不向 Discord 发帖。
+- 在此构成下，外部 Webhook 是投到 Discord，而不是投到手机：发送方投到 Discord 频道 Webhook，手机轮询该频道拾取，MuseKnock 再转发到 Muse 侧边对话。不使用 Cloudflare、Tailscale Funnel 等公开入口。
 
 ## 能做什么、不能做什么
 
 能做：
 
-- 接收 Webhook（Slack、LINE、Telegram、GitHub、X、通用 Bearer 等）并通知到已有的 Muse 侧边对话
+- 经 Discord 引入 Webhook：把发送方（Slack、LINE、Telegram、GitHub、X、通用 Webhook 等）指向被监控频道的 Discord 频道 Webhook，MuseKnock 轮询该频道拾取帖子，并通知到已有的 Muse 侧边对话——无需公开入口，前提是发送方能以 Discord 兼容格式投递（或有中继做转换）
+- 仅当你自备公开 HTTPS 入口（Cloudflare Tunnel、Tailscale Funnel 或其他隧道／反向代理）时，实例才能直接接收 Webhook；没有公开入口则无法直接接收
 - 轮询一个 Discord 文本频道和 Bluesky（公开帖子／账号通知）并通知，无需公开入口
 - 一个实例同时服务多个 Muse 账号（数量无上限，无需每账号一个进程）
 - Discord 按首行收件人路由（可多个；明确写给所有人时才发给所有人；无收件人时只发协调者）
@@ -52,12 +54,32 @@ flowchart LR
 
 不能做：
 
-- 不是托管服务：常开设备、电源、网络，以及（Webhook／MCP 需要时）你自己的隧道或反向代理，都需自行准备和维护
+- 不是托管服务：常开设备、电源、网络需自行准备和维护；直接接收 Webhook 和 MCP 连接还需要你自己的隧道或反向代理，因为实例本身只监听 localhost
 - 不会新建 Muse 对话，也不会直接发到 Muse 主对话；目标是已有的侧边对话（每账号所选的一个）
 - 不向 Discord 发帖（只读轮询）；只能监控配置的一个频道，且是轮询而非实时 Gateway 连接，会有轮询间隔的延迟
 - 已见消息的编辑不会再次通知；首次轮询之前的历史也不会重播
 - 设备关机、休眠或离线期间收不到通知；Android 省电可能杀掉进程，常驻取决于设备设置
 - 不保证跟随 Muse 非公开认证 API 或 Gadget SDK 的规格变更；授权需要各账号的 SDK 令牌和浏览器本人确认
+
+### Discord 以外的服务呢？（没有公开入口时）
+
+「没有公开入口」是指只通过手机向外发起的连接接收（轮询、长轮询、WebSocket、流式连接）。服务方主动 POST 过来的 Webhook 无法直接接收。
+
+| 服务 | 无公开入口是否可行 | 状态 |
+|---|---|---|
+| Discord（Bot 轮询） | 可行 | **已实现**（当前检测方式） |
+| Bluesky（轮询公开帖子／账号通知） | 可行 | **已实现** |
+| Telegram（Bot API `getUpdates` 长轮询） | 原理上可行（与 Webhook 互斥；无需公开 URL） | 未实现 |
+| Slack（Socket Mode，WebSocket） | 原理上可行（无需公开 Request URL；Socket Mode 应用不能上架 Slack Marketplace） | 未实现 |
+| GitHub（REST API 轮询：notifications／issues／pulls 等） | 原理上可行（比 Webhook 延迟更高、API 消耗更多；Events API 并非为实时用途设计） | 未实现 |
+| Mastodon（Streaming API，WebSocket／SSE） | 原理上可行 | 未实现 |
+| Matrix（`/sync` 长轮询） | 原理上可行 | 未实现 |
+| X（Filtered Stream／Activity 持久流，或搜索轮询） | 原理上可行，但需付费 API；Webhook 形式必须有公开 HTTPS URL | 未实现 |
+| LINE（Messaging API） | **不可**。接收以 Webhook 为前提，没有获取消息的轮询 API。需要公开入口，或经 Discord 等中继。LINE Notify 已于 2025-03-31 终止 | 直接接收仅在有公开入口时已实现 |
+| Slack／GitHub／Telegram 等的 Webhook 直接接收、通用 Bearer Webhook | **不可**（必须有公开 HTTPS 入口） | 仅在有公开入口时已实现 |
+
+也就是说，像 LINE 这样以 Webhook 接收为前提的服务，要么投到 Discord 频道 Webhook 经 Discord 拾取，要么自备公开入口。而 Telegram、Slack 这类有向外连接接收方式的服务，实现后不用 Discord Bot、不用公开入口也能用。
+
 
 ## 快速开始
 
@@ -93,7 +115,7 @@ npm start            # node --env-file=.env dist/node-server.js
 
 - 在 Muse 中注册管理连接器（Muse 从外部连接 `<实例地址>/mcp`），
 - 打开浏览器设置/配置链接（链接根据 MCP 调用到达的 origin 生成，并使用 `Secure` cookie），
-- 接收 Slack、LINE、GitHub 等下述服务的 Webhook。
+- 直接接收 Slack、LINE、GitHub 等下述服务的 Webhook（没有公开入口时，把这些 Webhook 投到 Discord 频道，由 Discord 轮询拾取）。
 
 下文用 `https://museknock.example.com` 表示这个公开实例地址。仅当 `.env` 中设置了 `TRUST_PROXY=1` 时，服务器才会从 `X-Forwarded-Proto` / `X-Forwarded-Host` 恢复公开 origin；只应在你自己的、会剥离客户端伪造 forwarded 头的隧道或代理之后启用，并确保它会设置这两个头。默认忽略 forwarded 头。不要在没有 TLS 的情况下直接公开端口，并妥善保管管理令牌：即使能到达 `/mcp`，也需要有效的 Bearer 令牌，未授权请求会得到 `401`。
 
@@ -132,7 +154,7 @@ unset MUSEKNOCK_ADMIN_TOKEN
 2. 如果自动注册失败，请 Muse “创建 MuseKnock 设置链接”。打开链接，把 `YOUR-EXISTING-SESSION-ID` 注册为 `builds` 并选中。一次性链接打开的浏览器会话十分钟后过期。MuseKnock 保存前会向 Muse 验证该对话存在。请保密链接。[Gadget SDK 侧边对话](https://github.com/facebookincubator/muse-gadget-sdk/blob/e17081a45941415d483642dbe21c2a2e6ef85a13/linux/README.md)
 3. “发送一条测试通知并检查回执。”Muse 用新的 UUID 作为 `requestId` 调用 `send_test_notification`，再用返回的回执 ID 调用 `get_delivery_status`。状态为 `sent` 时查看所选对话。重试同一测试时复用同一 request ID。
 
-**7. 连接事件来源。** Slack、LINE、Twilio、Telegram、WeCom、GitHub、X 见[直接连接服务](#直接连接服务)；Bluesky 和 Discord 见[连接 Bluesky](#连接-bluesky)与[连接 Discord](#连接-discord)。轮询型来源不需要公开入口，Webhook 型需要。支持自定义 Bearer 头的发送方可以使用下面的通用 Webhook。
+**7. 连接事件来源。** 没有公开入口时，Webhook 经 Discord 引入：为被监控的 Discord 频道创建 Webhook（频道设置 → 集成 → Webhooks），把发送服务指向该 Discord Webhook URL；MuseKnock 轮询频道拾取帖子并转发到侧边对话。这要求发送方能以 Discord 兼容格式投递，或有中继做转换。Bluesky 和 Discord 轮询见[连接 Bluesky](#连接-bluesky)与[连接 Discord](#连接-discord)。只有当你运行自己的公开 HTTPS 入口时，服务才能把 Webhook 直接投到实例——见[直接连接服务](#直接连接服务)。
 
 使用通用 Webhook 前，先在 `.env` 中添加另一个随机 `HOOK_TOKEN` 并重启。只读 MCP 连接器使用另一个可选值 `MCP_TOKEN`。每个角色使用不同的令牌。
 
@@ -156,6 +178,8 @@ MUSE_SDK_TOKEN_LABEL3=<第三个账号令牌>
 投递默认 fan-out：每条被接受的通知会按已配置账号各排队一份，发送到各账号当前选中的侧边对话；单个账号失败或被拒不会阻止其他账号。接受 `account` 参数的 MCP 工具（`create_browser_setup_link`、`begin_muse_pairing`、`list_side_chats`）作用于该账号；`send_test_notification` 省略 `account` 时测试所有账号，指定时只测试该账号。浏览器设置页面管理主账号的对话和共享的来源规则；附加账号的目标是其浏览器设置时注册的对话。
 
 ## 直接连接服务
+
+本节仅适用于有公开 HTTPS 入口的构成（你自己的 Cloudflare Tunnel、Tailscale Funnel 或其他隧道／反向代理）。没有公开入口，实例无法直接接收 Webhook——请按上面第 7 步投到 Discord 频道 Webhook。
 
 把服务的值加入 `.env`，重启实例，并把下面的路径注册到你的公开 HTTPS 实例地址。每个端点使用服务自身的认证。`HOOK_TOKEN` 只用于 `/v1/hooks/custom`。
 

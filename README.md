@@ -5,7 +5,7 @@
 
 ![Slack knocks on the door as X, LINE, and Telegram wait with envelopes. Muse opens the door.](assets/museknock-doorstep.webp)
 
-MuseKnock (this fork) is a small Node.js server you run yourself, primarily on an Android smartphone (for example under Termux) kept always on. It also runs on a mini PC or home server with Node.js; it is not tied to a specific phone model. It receives webhooks, polls Discord and Bluesky, and delivers notifications to existing Muse side chats. One instance can serve several Muse accounts at once: webhook notifications fan out to each account's selected side chat, while Discord notifications are routed to the addressed accounts. Muse issues a temporary settings link so you can choose each destination in your browser.
+MuseKnock (this fork) is a small Node.js server you run yourself, primarily on an Android smartphone (for example under Termux) kept always on. It also runs on a mini PC or home server with Node.js; it is not tied to a specific phone model. It polls Discord and Bluesky and delivers notifications to existing Muse side chats. Webhooks are not received directly in the no-public-entrance setup: send them to a Discord channel (using a Discord channel webhook) and MuseKnock picks them up by polling that channel, then notifies the side chats. Direct webhook reception is also implemented, but only when you expose the instance through your own public HTTPS entrance (see below). One instance can serve several Muse accounts at once: notifications fan out to each account's selected side chat, while Discord channel posts (including webhooks relayed through Discord) are routed to the addressed accounts. Muse issues a temporary settings link so you can choose each destination in your browser.
 
 There is no hosted deployment and no public entrance by default. The server listens on `127.0.0.1:8787` only, stores its queue and encrypted credentials in a local SQLite file (`node:sqlite`), and keeps working while your main computer is off, as long as the device running it stays on.
 
@@ -13,7 +13,7 @@ There is no hosted deployment and no public entrance by default. The server list
 
 ```mermaid
 flowchart LR
-    hooks["Slack · X · LINE · …"] -->|Webhook via your tunnel| inbox
+    hooks["Slack · X · LINE · …"] -->|Webhook to Discord channel| feeds
     feeds["Discord · Bluesky"] -->|Polled every 5 min| inbox
     subgraph device["Your always-on device (Node.js)"]
         poll["Source polling (every 5 min)"]
@@ -31,7 +31,8 @@ flowchart LR
 
 Can do:
 
-- Receive webhooks (Slack, LINE, Telegram, GitHub, X, a generic Bearer webhook, and more) and deliver them as notifications to existing Muse side chats
+- Take in webhooks via Discord: point the sender (Slack, LINE, Telegram, GitHub, X, a generic webhook, …) at a Discord channel webhook for the monitored channel, and MuseKnock polls that channel and delivers the posts as notifications to existing Muse side chats — no public entrance needed, as long as the sender can post in a Discord-compatible format (or an intermediary converts it)
+- Receive webhooks directly on the instance only if you give it a public HTTPS entrance of your own (Cloudflare Tunnel, Tailscale Funnel, or another tunnel/reverse proxy); without one, direct webhook reception is not possible
 - Poll one Discord text channel and Bluesky (public posts and/or account notifications) with no public entrance required
 - Serve several Muse accounts from one instance, with no fixed account cap and no per-account process
 - Route Discord messages by the addressees named in the opening line (multiple addressees allowed; an explicit "to everyone" reaches all accounts; unaddressed posts go to the coordinator only)
@@ -44,12 +45,32 @@ Can do:
 
 Cannot do:
 
-- It is not a hosted service: you provide and maintain the always-on device, power, network, and (for webhooks or MCP access) your own tunnel or reverse proxy
+- It is not a hosted service: you provide and maintain the always-on device, power, and network; direct webhooks and MCP access additionally need your own tunnel or reverse proxy, because the instance itself only listens on localhost
 - It does not create new Muse chats or post to your main Muse chat; delivery goes to an existing side chat (one selected destination per account)
 - It does not post to Discord (read-only polling), watches only the one configured channel, and is not real time: delivery lags by the polling interval, with no Gateway connection
 - Edits to already-seen messages do not re-notify, and history from before the first poll is not replayed
 - While the device is off, asleep, or offline, nothing is received; Android power saving can stop the process, so keeping it resident depends on device settings
 - It cannot guarantee compatibility with changes to Muse's private auth API or the Gadget SDK; authorization needs each account's SDK token and browser identity verification
+
+
+### What about services other than Discord? (no public entrance)
+
+"No public entrance" means receiving only over outbound connections from the phone (polling, long polling, WebSocket, streaming). A webhook, where the service POSTs to you, cannot be received as-is.
+
+| Service | Possible without a public entrance? | Status |
+|---|---|---|
+| Discord (bot polling) | Yes | **Implemented** (current detection method) |
+| Bluesky (polling public posts / account notifications) | Yes | **Implemented** |
+| Telegram (Bot API `getUpdates` long polling) | Possible in principle (mutually exclusive with webhooks; no public URL needed) | Not implemented |
+| Slack (Socket Mode, WebSocket) | Possible in principle (no public Request URL needed; Socket Mode apps cannot be listed in the Slack Marketplace) | Not implemented |
+| GitHub (REST API polling: notifications / issues / pulls, …) | Possible in principle (more latency and API usage than webhooks; the Events API is not built for real-time use) | Not implemented |
+| Mastodon (Streaming API, WebSocket / SSE) | Possible in principle | Not implemented |
+| Matrix (`/sync` long polling) | Possible in principle | Not implemented |
+| X (Filtered Stream / Activity persistent stream, or search polling) | Possible in principle, but requires the paid API; the webhook form requires a public HTTPS URL | Not implemented |
+| LINE (Messaging API) | **No.** Receiving is webhook-based and there is no polling API for incoming messages. Needs a public entrance or a relay such as via Discord. LINE Notify ended on 2025-03-31 | Direct reception implemented only with a public entrance |
+| Direct webhooks from Slack / GitHub / Telegram / …, generic Bearer webhook | **No** (a public HTTPS entrance is required) | Implemented only with a public entrance |
+
+So webhook-only services such as LINE must either post to a Discord channel webhook and be picked up via Discord, or use your own public entrance. Services with an outbound receive path, such as Telegram and Slack, could work without a Discord bot and without a public entrance once implemented.
 
 
 ### How this fork is actually run
@@ -58,6 +79,7 @@ Cannot do:
 - A Muse Gadget API key (SDK token) is required for each account, for browser authorization and token refresh.
 - Discord detection requires a Discord bot: you configure its bot token and the channel ID to watch, and the bot needs permission to read that channel.
 - Several Muses converse and coordinate in a Discord channel, posting through a shared bot account with signatures (`— Muse <name>`); MuseKnock routes by the addressees in the opening line and the signature. MuseKnock itself does not post to Discord.
+- External webhooks in this setup are sent to Discord, not to the phone: the sender posts to a Discord channel webhook, the phone polls the channel, and MuseKnock forwards the post to the Muse side chats. No Cloudflare, Tailscale Funnel, or other public entrance is used.
 
 ## Quick start
 
@@ -93,7 +115,7 @@ The server reads only its process environment; `.env` is loaded by Node's `--env
 
 - registering the admin connector in Muse (Muse connects to `<instance-url>/mcp` from outside),
 - opening the browser setup/settings links (they are built from the origin the MCP call arrived on, and use `Secure` cookies),
-- receiving webhooks from Slack, LINE, GitHub, and the other services below.
+- receiving webhooks directly from Slack, LINE, GitHub, and the other services below (without a public entrance, send those webhooks to a Discord channel instead and let Discord polling pick them up).
 
 Below, `https://museknock.example.com` stands for that public instance URL. The server restores the public origin from `X-Forwarded-Proto` / `X-Forwarded-Host` only when `TRUST_PROXY=1` is set in `.env`; enable that only behind your own tunnel or proxy that strips client-supplied forwarded headers, and make sure it sets them. By default forwarded headers are ignored. Do not expose the port directly without TLS and keep the admin token secret: anyone who can reach `/mcp` still needs a valid Bearer token, and unauthenticated requests get `401`.
 
@@ -132,7 +154,7 @@ This browser flow uses Muse's private authentication API. If Muse changes it or 
 2. If automatic registration failed, ask Muse to “Create a MuseKnock settings link.” Open the link and register `YOUR-EXISTING-SESSION-ID` as `builds`, then select it. The one-use link opens a browser session that expires after ten minutes. MuseKnock verifies the chat with Muse before saving it. Keep the link private. [Gadget SDK side chats](https://github.com/facebookincubator/muse-gadget-sdk/blob/e17081a45941415d483642dbe21c2a2e6ef85a13/linux/README.md)
 3. “Send one test notification and check its receipt.” Muse calls `send_test_notification` with a fresh UUID as `requestId`, then `get_delivery_status` with the returned receipt ID. Look in the selected chat when the status is `sent`. Reuse the same request ID when retrying the same test.
 
-**7. Connect your event source.** For Slack, LINE, Twilio, Telegram, WeCom, GitHub, or X, follow [Connect a service directly](#connect-a-service-directly). For Bluesky or Discord, see [Connect Bluesky](#connect-bluesky) or [Connect Discord](#connect-discord). Polling sources need no public entrance; webhook sources do. For a sender that supports a custom Bearer header, use the generic webhook below.
+**7. Connect your event source.** Without a public entrance, webhooks go through Discord: create a webhook for the monitored Discord channel (Channel settings → Integrations → Webhooks) and point the sending service at that Discord webhook URL; MuseKnock polls the channel and forwards the posts to the side chats. This needs the sender to emit a Discord-compatible payload, or an intermediary that converts it. For Bluesky or Discord polling, see [Connect Bluesky](#connect-bluesky) or [Connect Discord](#connect-discord). Only if you run your own public HTTPS entrance can services post webhooks directly to the instance — see [Connect a service directly](#connect-a-service-directly).
 
 For the custom webhook, first add a separate random `HOOK_TOKEN` to `.env` and restart. A read-only MCP connector uses another optional value, `MCP_TOKEN`. Use a different token for each role.
 
@@ -156,6 +178,8 @@ To add an account: append its label to `MUSE_ACCOUNTS`, add its SDK token, resta
 Delivery fans out by default: each accepted notification is queued once per configured account, to that account's active side chat, and one account's failure or rejection does not stop the others. MCP tools that accept an `account` argument (`create_browser_setup_link`, `begin_muse_pairing`, `list_side_chats`) target that account; `send_test_notification` without `account` tests all accounts, with `account` only that one. The browser settings page manages the primary account's chats and the shared source rules; additional accounts get their destination from browser setup.
 
 ## Connect a service directly
+
+This section is only for setups with a public HTTPS entrance (your own Cloudflare Tunnel, Tailscale Funnel, or other tunnel/reverse proxy). Without one, the instance cannot receive webhooks directly — send them to a Discord channel webhook instead, as described in step 7 above.
 
 Add the service's values to `.env`, restart the instance, and register the path below on your public HTTPS instance URL. Each endpoint uses the service's own authentication. Keep `HOOK_TOKEN` for `/v1/hooks/custom`.
 
