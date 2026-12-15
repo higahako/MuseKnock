@@ -3,7 +3,7 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { Response as WorkerResponse } from 'miniflare'
+import { Response as WorkerResponse } from './worker.ts'
 import { startPairingPage } from '../scripts/pair-browser.ts'
 import { beginPairing, uploadPairing } from '../scripts/instance-pairing.ts'
 import { startWorker } from './worker.ts'
@@ -143,7 +143,10 @@ test('only the admin can provision a fresh Worker and an existing pairing surviv
         assert.equal((await post(admin, { ...candidate, refreshToken: 'late' })).status, 409)
       }
       const status = await client.callTool({ name: 'get_setup_status' })
-      assert.deepEqual(status.structuredContent, { deviceConfigured: true, active: null, ready: false, credentialStorageReady: true })
+      assert.deepEqual(status.structuredContent, {
+        deviceConfigured: true, active: null, ready: false, credentialStorageReady: true,
+        accounts: [{ label: 'default', deviceConfigured: true, active: null, ready: false }],
+      })
     } finally {
       await client.close()
       await instance.close()

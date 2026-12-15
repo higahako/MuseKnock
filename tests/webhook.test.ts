@@ -34,6 +34,7 @@ test('a webhook is authenticated, validated and deduplicated', async (t) => {
   assert.deepEqual(await (await post(hook, hookToken, body, headers)).json(), {
     ...receipt,
     duplicate: true,
+    accounts: { default: { ...receipt.accounts.default, duplicate: true } },
   })
   assert.equal(
     (

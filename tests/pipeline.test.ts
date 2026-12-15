@@ -3,7 +3,7 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { Response, WebSocketPair } from 'miniflare'
+import { Response, WebSocketPair } from './worker.ts'
 import { setTimeout as delay } from 'node:timers/promises'
 import { connect } from './mcp-client.ts'
 import { openSettings } from './settings-client.ts'
@@ -117,7 +117,7 @@ test('switching the registered VM wakes a new delivery while the previous VM awa
     }
     if (url.pathname === '/fetch_vms') {
       return Response.json({ vm_list: ['vm-a', 'vm-b'].map(vm => ({
-        vm_id: vm, vm_auth_token: 'test-token', vm_url: 'https://vm.example',
+        vm_id: vm, vm_auth_token: 'test-token-' + vm, vm_url: 'https://vm.example',
       })) })
     }
     assert.equal(url.pathname, '/v1/noise')
@@ -141,7 +141,10 @@ test('switching the registered VM wakes a new delivery while the previous VM awa
     if (attempts.length && (await (await post('first')).json()).state === 'queued') break
   } while (Date.now() < until)
   assert.deepEqual(attempts, ['vm-a'])
-  assert.deepEqual(await (await post('first')).json(), { id: first.id, state: 'queued', duplicate: true })
+  assert.deepEqual(await (await post('first')).json(), {
+    id: first.id, state: 'queued', duplicate: true,
+    accounts: { default: { id: first.id, state: 'queued', duplicate: true } },
+  })
   await worker.setFixtureChat('vm-b')
   assert.equal((await post('second')).status, 202)
   const deadline = Date.now() + 5_000

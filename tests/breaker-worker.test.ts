@@ -3,7 +3,7 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { Response, WebSocketPair } from 'miniflare'
+import { Response, WebSocketPair } from './worker.ts'
 import { connect } from './mcp-client.ts'
 import { startConfiguredWorker, startWorker, waitForAssertion } from './worker.ts'
 

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { Response } from 'miniflare'
+import { Response } from './worker.ts'
 import { startConfiguredWorker } from './worker.ts'
 import { connect } from './mcp-client.ts'
 

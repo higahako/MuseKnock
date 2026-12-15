@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { Response } from 'miniflare'
+import { Response } from './worker.ts'
 import { startConfiguredWorker } from './worker.ts'
 import { connect } from './mcp-client.ts'
 
@@ -30,7 +30,8 @@ test('a scheduled Discord channel poll baselines existing messages and queues ne
         },
       ])
     },
-    { DISCORD_BOT_TOKEN: 'local-token', DISCORD_CHANNEL_ID: channel },
+    { DISCORD_BOT_TOKEN: 'local-token', DISCORD_CHANNEL_ID: channel,
+      DISCORD_HUMAN_AUTHOR_IDS: '123456789012345679' },
   )
   t.after(() => worker.close())
   const reader = await connect(new URL('/mcp', worker.url), 'MCP_TOKEN-test')

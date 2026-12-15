@@ -9,7 +9,8 @@ export class NodeStorage {
     // node:sqlite prepare handles one stmt; multi-statement DDL via exec when no params
     if(params.length===0 && stmts.length>1){ this.db.exec(query); return cursor([]) }
     const st=this.db.prepare(query); const isSelect=/^\s*(SELECT|WITH|PRAGMA)/i.test(query);
-    if(isSelect) return cursor(st.all(...params) as any[]);
+    // RETURNING clauses produce rows like a SELECT; run() would drop them.
+    if(isSelect || /\bRETURNING\b/i.test(query)) return cursor(st.all(...params) as any[]);
     const info:any=st.run(...params); return cursor([], Number(info.changes)) } }
   kv={ get:<T>(k:string):T|undefined=>{const r=this.db.prepare('SELECT v FROM _kv WHERE k=?').get(k) as any; return r?JSON.parse(r.v):undefined},
        put:(k:string,v:any)=>{this.db.prepare('INSERT INTO _kv(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v').run(k,JSON.stringify(v))},

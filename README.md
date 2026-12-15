@@ -5,7 +5,7 @@
 
 ![Slack knocks on the door as X, LINE, and Telegram wait with envelopes. Muse opens the door.](assets/museknock-doorstep.webp)
 
-MuseKnock is a small Node.js server you run yourself on an always-on device (a spare phone, a mini PC, a home server). It receives webhooks, polls Discord and Bluesky, and delivers notifications to existing Muse side chats. One instance can serve several Muse accounts at once: by default every notification fans out to each account's selected side chat. Muse issues a temporary settings link so you can choose each destination in your browser.
+MuseKnock (this fork) is a small Node.js server you run yourself, primarily on an Android smartphone (for example under Termux) kept always on. It also runs on a mini PC or home server with Node.js; it is not tied to a specific phone model. It receives webhooks, polls Discord and Bluesky, and delivers notifications to existing Muse side chats. One instance can serve several Muse accounts at once: webhook notifications fan out to each account's selected side chat, while Discord notifications are routed to the addressed accounts. Muse issues a temporary settings link so you can choose each destination in your browser.
 
 There is no hosted deployment and no public entrance by default. The server listens on `127.0.0.1:8787` only, stores its queue and encrypted credentials in a local SQLite file (`node:sqlite`), and keeps working while your main computer is off, as long as the device running it stays on.
 
@@ -26,6 +26,38 @@ flowchart LR
     setup -->|Save credentials and destination| inbox
     inbox -->|"Muse Link"| chat["Existing Muse side chats<br/>(one per account)"]
 ```
+
+## What it can and cannot do
+
+Can do:
+
+- Receive webhooks (Slack, LINE, Telegram, GitHub, X, a generic Bearer webhook, and more) and deliver them as notifications to existing Muse side chats
+- Poll one Discord text channel and Bluesky (public posts and/or account notifications) with no public entrance required
+- Serve several Muse accounts from one instance, with no fixed account cap and no per-account process
+- Route Discord messages by the addressees named in the opening line (multiple addressees allowed; an explicit "to everyone" reaches all accounts; unaddressed posts go to the coordinator only)
+- Queue notifications in local SQLite with deduplication, retries, and delivery-status checks
+- Store credentials encrypted locally and listen on `127.0.0.1` only by default
+- On the Android phone side, the setup consists only of Tailscale from the Play Store and Termux from the Play Store (no root or custom ROM; Tailscale is for SSH/admin access to the device)
+- A Muse Gadget API key (SDK token) is required, one per account
+- The Discord integration requires a Discord bot (bot token) with permission to read the monitored channel
+- Example deployment: several Muses converse and coordinate in a Discord channel, and MuseKnock notifies each addressed account of posts in that channel
+
+Cannot do:
+
+- It is not a hosted service: you provide and maintain the always-on device, power, network, and (for webhooks or MCP access) your own tunnel or reverse proxy
+- It does not create new Muse chats or post to your main Muse chat; delivery goes to an existing side chat (one selected destination per account)
+- It does not post to Discord (read-only polling), watches only the one configured channel, and is not real time: delivery lags by the polling interval, with no Gateway connection
+- Edits to already-seen messages do not re-notify, and history from before the first poll is not replayed
+- While the device is off, asleep, or offline, nothing is received; Android power saving can stop the process, so keeping it resident depends on device settings
+- It cannot guarantee compatibility with changes to Muse's private auth API or the Gadget SDK; authorization needs each account's SDK token and browser identity verification
+
+
+### How this fork is actually run
+
+- On the Android phone, it is built only from the Play Store versions of Tailscale and Termux: no root and no custom ROM. Node.js runs resident under Termux, reachable over Tailscale.
+- A Muse Gadget API key (SDK token) is required for each account, for browser authorization and token refresh.
+- Discord detection requires a Discord bot: you configure its bot token and the channel ID to watch, and the bot needs permission to read that channel.
+- Several Muses converse and coordinate in a Discord channel, posting through a shared bot account with signatures (`— Muse <name>`); MuseKnock routes by the addressees in the opening line and the signature. MuseKnock itself does not post to Discord.
 
 ## Quick start
 
@@ -178,7 +210,7 @@ The first successful poll for each account establishes where to start. To test d
 
 ## Connect Discord
 
-The instance checks one Discord server text channel every five minutes. It starts at the latest message on the first successful check, so existing history is not replayed. Subsequent checks read up to ten new messages per run in chronological order. Normal messages and replies appear in Muse with their author, the first 2,000 characters of text, and attachment names, sizes and media types. For forwarded messages, the notification also includes the original text and attachment metadata. No public entrance is needed. Routing is by addressee: names in the opening line (multiple addressees allowed, e.g. `Shot、Sora、` or `SnowとSoraへ`) notify only those accounts — `Muse Snow` / `Muse Shot` notify only that account, and only a standalone `Muse` notifies the coordinator. Shared-bot posts must end with a signature line (`— Muse <Name>`, coordinator `— Muse`); the sender is never notified, and an unsigned shared-bot post falls back to the coordinator. Posting happens through each Muse's own connector, outside MuseKnock, so MuseKnock cannot record posting message IDs to exclude its own posts — the signature is required. An unaddressed post from a human whose author ID is listed in `DISCORD_HUMAN_AUTHOR_IDS` reaches every account; from any other human it goes to the coordinator only. Edits to already-seen messages do not re-notify.
+The instance checks one Discord server text channel every five minutes. It starts at the latest message on the first successful check, so existing history is not replayed. Subsequent checks read up to ten new messages per run in chronological order. Normal messages and replies appear in Muse with their author, the first 2,000 characters of text, and attachment names, sizes and media types. For forwarded messages, the notification also includes the original text and attachment metadata. No public entrance is needed. Routing is by addressee: names in the opening line (multiple addressees allowed, e.g. `Shot、Sora、` or `SnowとSoraへ`) notify only those accounts — `Muse Snow` / `Muse Shot` notify only that account, and only a standalone `Muse` notifies the coordinator. Shared-bot posts must end with a signature line (`— Muse <Name>`, coordinator `— Muse`); the sender is never notified, and an unsigned shared-bot post falls back to the coordinator. Posting happens through each Muse's own connector, outside MuseKnock, so MuseKnock cannot record posting message IDs to exclude its own posts — the signature is required. An unaddressed human post goes to the coordinator only (no fan-out to every account); name addressees in the opening line, or address everyone explicitly, to reach more accounts. Edits to already-seen messages do not re-notify.
 
 1. In the Discord Developer Portal, create an application. Open **Bot**, enable **Message Content Intent**, and copy the bot token. Verified apps need approval for this intent. Save the token in `.env` as `DISCORD_BOT_TOKEN`. [Discord message content access](https://docs.discord.com/developers/events/gateway#message-content-intent)
 2. Under **Installation**, configure **Guild Install** with the `bot` scope. Open the installation link to add the bot to your server. In the chosen channel’s permissions, grant the bot **View Channel** and **Read Message History**. Everyone whose messages the bot reads there can trigger a notification in the selected Muse chats. [Discord installation guide](https://docs.discord.com/developers/resources/application#installation-context) · [Channel history permissions](https://docs.discord.com/developers/resources/message#get-channel-messages)

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { Response } from 'miniflare'
+import { Response } from './worker.ts'
 import { connect } from './mcp-client.ts'
 import { openSettings } from './settings-client.ts'
 import { startConfiguredWorker, startWorker, waitForAssertion } from './worker.ts'
@@ -39,6 +39,12 @@ test('MCP readers inspect delivery rules; only administrators can change them', 
   assert.deepEqual((await reader.callTool({ name: 'list_side_chats' })).structuredContent, {
     active: 'Notifications',
     chats: [{ name: 'Notifications', sessionId: 'same-chat' }],
+    accounts: {
+      default: {
+        active: 'Notifications',
+        chats: [{ name: 'Notifications', sessionId: 'same-chat' }],
+      },
+    },
   })
 
   assert.deepEqual((await reader.callTool({ name: 'get_delivery_breaker' })).structuredContent, {
@@ -95,6 +101,7 @@ test('MCP readers inspect delivery rules; only administrators can change them', 
     type: 'opened',
     state: 'queued',
     createdAt: status.createdAt,
+    account: 'default',
   })
 
   const foreignOrigin = await fetch(url, {
@@ -126,6 +133,7 @@ test('first setup preserves an empty registry when Muse cannot verify a destinat
     credentialStorageReady: true,
     deviceConfigured: true,
     active: null,
+    accounts: [{ label: 'default', deviceConfigured: true, active: null, ready: false }],
     ready: false,
   })
   const requestId = crypto.randomUUID()
@@ -133,7 +141,10 @@ test('first setup preserves an empty registry when Muse cannot verify a destinat
   const missingDestination = await admin.callTool(sendTest)
   assert.equal(missingDestination.isError, true)
   assert.match(JSON.stringify(missingDestination.content), /register.*side chat/i)
-  assert.deepEqual((await list()).structuredContent, { active: null, chats: [] })
+  assert.deepEqual((await list()).structuredContent, {
+    active: null, chats: [],
+    accounts: { default: { active: null, chats: [] } },
+  })
   assert.equal((await post()).status, 503)
   assert.equal((await reader.callTool({ name: 'register_side_chat', arguments: { name: 'Builds', sessionId: 'room-1' } })).isError, true)
   assert.equal((await settings.register('bad\nname', 'room-1')).status, 400)
@@ -142,7 +153,10 @@ test('first setup preserves an empty registry when Muse cannot verify a destinat
   assert.equal(unavailable.status, 422)
   assert.match(await unavailable.text(), /could not verify/i)
   assert.equal((await settings.select('missing')).status, 422)
-  assert.deepEqual((await list()).structuredContent, { active: null, chats: [] })
+  assert.deepEqual((await list()).structuredContent, {
+    active: null, chats: [],
+    accounts: { default: { active: null, chats: [] } },
+  })
   assert.equal((await post()).status, 503)
 })
 
@@ -156,6 +170,7 @@ test('MCP setup checks disclose no device secrets and never send an implicit tes
     credentialStorageReady: true,
     deviceConfigured: false,
     active: null,
+    accounts: [{ label: 'default', deviceConfigured: false, active: null, ready: false }],
     ready: false,
   })
   const missingDevice = await admin.callTool({
@@ -222,6 +237,7 @@ test('credential storage must be available before accepting deliveries or refres
       deviceConfigured: true,
       active: 'Notifications',
       credentialStorageReady: false,
+      accounts: [{ label: 'default', deviceConfigured: true, active: 'Notifications', ready: false }],
       ready: false,
     })
     const test = await admin.callTool({

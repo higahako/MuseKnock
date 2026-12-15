@@ -3,7 +3,7 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { Response } from 'miniflare'
+import { Response } from './worker.ts'
 import { connect } from './mcp-client.ts'
 import { openSettings } from './settings-client.ts'
 import { startWorker } from './worker.ts'
@@ -45,6 +45,7 @@ test('switching pairings keeps each rotated token usable across Worker deploymen
         const status = await admin.callTool({ name: 'get_setup_status' })
         assert.deepEqual(status.structuredContent, {
           active: null, deviceConfigured: true, credentialStorageReady: key === secret, ready: false,
+          accounts: [{ label: 'default', deviceConfigured: true, active: null, ready: false }],
         })
         const settings = await openSettings(worker.url, admin)
         assert.equal((await settings.register('alerts', 'existing')).status, 422)
@@ -88,6 +89,10 @@ test('removing all three setup secrets preserves the chat, webhook ingress and r
         assert.deepEqual(status.structuredContent, {
           deviceConfigured: step !== 1, credentialStorageReady: true,
           active: step === 1 ? null : 'Notifications', ready: step !== 1,
+          accounts: [{
+            label: 'default', deviceConfigured: step !== 1,
+            active: step === 1 ? null : 'Notifications', ready: step !== 1,
+          }],
         })
         const settings = await openSettings(worker.url, admin)
         await settings.register('check', 'existing')
@@ -259,5 +264,6 @@ test('an invalid breaker configuration reports why a configured Worker cannot ac
   const result = await admin.callTool({ name: 'get_setup_status' })
   assert.deepEqual(result.structuredContent, {
     deviceConfigured: true, credentialStorageReady: true, active: 'Notifications', ready: false, reason: 'invalid_circuit_breaker',
+    accounts: [{ label: 'default', deviceConfigured: true, active: 'Notifications', ready: false }],
   })
 })

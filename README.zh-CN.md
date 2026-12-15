@@ -5,7 +5,7 @@
 
 ![Slack knocks on the door as X, LINE, and Telegram wait with envelopes. Muse opens the door.](assets/museknock-doorstep.webp)
 
-MuseKnock 是一个由你自己在常开设备（闲置手机、迷你电脑、家庭服务器等）上运行的小型 Node.js 服务器。它接收 Webhook、轮询 Discord 和 Bluesky，并把通知投递到已有的 Muse 侧边对话。一个实例可以同时服务多个 Muse 账号：默认情况下，每条通知都会 fan-out（每个账号各一份）到各账号所选的侧边对话。Muse 会签发临时设置链接，你可以在浏览器中选择每个目标对话。
+MuseKnock（此改造版）是一个由你自己运行的小型 Node.js 服务器，主要面向常开的 Android 手机（例如在 Termux 环境中）；也能在装有 Node.js 的迷你电脑或家庭服务器上运行，并不限定于某一机型。它接收 Webhook、轮询 Discord 和 Bluesky，并把通知投递到已有的 Muse 侧边对话。一个实例可以同时服务多个 Muse 账号：Webhook 通知 fan-out 到各账号所选的侧边对话，Discord 通知则按首行收件人路由到对应账号。Muse 会签发临时设置链接，你可以在浏览器中选择每个目标对话。
 
 它没有托管部署，默认也没有公开入口。服务器只监听 `127.0.0.1:8787`，队列和加密后的凭据保存在本地 SQLite 文件（`node:sqlite`）中。只要运行它的设备保持开机，即使你的主力电脑关机，通知也能送达。
 
@@ -26,6 +26,38 @@ flowchart LR
     setup -->|保存凭据和目标| inbox
     inbox -->|"Muse Link"| chat["已有的 Muse 侧边对话<br/>（每个账号一个）"]
 ```
+
+
+### 此改造版的实际运行方式
+
+- Android 手机端只由 Play Store 版的 Tailscale 和 Play Store 版的 Termux 构成：无需 root，也无需自定义 ROM。Node.js 在 Termux 中常驻运行，并通过 Tailscale 访问。
+- 每个账号都需要 Muse Gadget API 密钥（SDK 令牌），用于浏览器授权和令牌刷新。
+- Discord 检测需要一个 Discord Bot：配置其 Bot 令牌和要监视的频道 ID，且该 Bot 需有读取该频道的权限。
+- 多个 Muse 在 Discord 频道中对话与协作，通过共享 Bot 账号带签名（`— Muse <name>`）发帖；MuseKnock 按首行收件人和签名路由。MuseKnock 本身不向 Discord 发帖。
+
+## 能做什么、不能做什么
+
+能做：
+
+- 接收 Webhook（Slack、LINE、Telegram、GitHub、X、通用 Bearer 等）并通知到已有的 Muse 侧边对话
+- 轮询一个 Discord 文本频道和 Bluesky（公开帖子／账号通知）并通知，无需公开入口
+- 一个实例同时服务多个 Muse 账号（数量无上限，无需每账号一个进程）
+- Discord 按首行收件人路由（可多个；明确写给所有人时才发给所有人；无收件人时只发协调者）
+- 在本地 SQLite 中排队通知，做去重、重试和投递状态确认
+- 凭据加密保存在本地，默认只监听 `127.0.0.1`
+- Android 手机侧的构成仅为 Play Store 的 Tailscale 和 Play Store 的 Termux（无需 root 或刷机；Tailscale 用于 SSH／管理访问）
+- 需要 Muse Gadget 的 API 密钥（SDK 令牌），每账号一个
+- Discord 集成需要一个 Discord Bot（bot 令牌），并赋予其读取被监控频道的权限
+- 运用示例：多个 Muse 在 Discord 频道中对话协作，MuseKnock 按收件人把该频道的帖子通知给各担当
+
+不能做：
+
+- 不是托管服务：常开设备、电源、网络，以及（Webhook／MCP 需要时）你自己的隧道或反向代理，都需自行准备和维护
+- 不会新建 Muse 对话，也不会直接发到 Muse 主对话；目标是已有的侧边对话（每账号所选的一个）
+- 不向 Discord 发帖（只读轮询）；只能监控配置的一个频道，且是轮询而非实时 Gateway 连接，会有轮询间隔的延迟
+- 已见消息的编辑不会再次通知；首次轮询之前的历史也不会重播
+- 设备关机、休眠或离线期间收不到通知；Android 省电可能杀掉进程，常驻取决于设备设置
+- 不保证跟随 Muse 非公开认证 API 或 Gadget SDK 的规格变更；授权需要各账号的 SDK 令牌和浏览器本人确认
 
 ## 快速开始
 
@@ -178,7 +210,7 @@ curl --fail-with-body "https://api.telegram.org/bot${BOT_TOKEN}/getWebhookInfo"
 
 ## 连接 Discord
 
-实例每五分钟检查一个 Discord 服务器文本频道。第一次成功检查时从最新消息开始，因此不会重播已有历史。之后每次按时间顺序最多读取十条新消息。普通消息和回复会连同作者、正文前 2,000 个字符、附件名称/大小/媒体类型一起出现在 Muse 中。转发消息还会包含原文和附件元数据。不需要公开入口。路由按收件人进行：首行中写明的名字（可多个，例如 `Shot、Sora、`、`SnowとSoraへ`）只通知对应账号——`Muse Snow` / `Muse Shot` 只通知该账号，只有单独的 `Muse` 才通知协调者。共享 bot 的帖子必须以签名行结尾（`— Muse <名字>`，协调者为 `— Muse`）；发送者不会收到通知，无签名的共享 bot 帖子会 fallback 到协调者。发帖经由各 Muse 自己的连接器在 MuseKnock 之外进行，因此无法用帖子 message ID 记录来排除自己的帖子——签名是必需的。在 `DISCORD_HUMAN_AUTHOR_IDS` 中登记了 author ID 的真人所发的无收件人帖子会到达所有账号；其他真人的无收件人帖子只到达协调者。已见消息的编辑不会再次通知。
+实例每五分钟检查一个 Discord 服务器文本频道。第一次成功检查时从最新消息开始，因此不会重播已有历史。之后每次按时间顺序最多读取十条新消息。普通消息和回复会连同作者、正文前 2,000 个字符、附件名称/大小/媒体类型一起出现在 Muse 中。转发消息还会包含原文和附件元数据。不需要公开入口。路由按收件人进行：首行中写明的名字（可多个，例如 `Shot、Sora、`、`SnowとSoraへ`）只通知对应账号——`Muse Snow` / `Muse Shot` 只通知该账号，只有单独的 `Muse` 才通知协调者。共享 bot 的帖子必须以签名行结尾（`— Muse <名字>`，协调者为 `— Muse`）；发送者不会收到通知，无签名的共享 bot 帖子会 fallback 到协调者。发帖经由各 Muse 自己的连接器在 MuseKnock 之外进行，因此无法用帖子 message ID 记录来排除自己的帖子——签名是必需的。真人的无收件人帖子只到达协调者（不会 fan-out 到所有账号）；如需到达多个账号，请在首行写明收件人或明确写给所有人。已见消息的编辑不会再次通知。
 
 1. 在 Discord Developer Portal 创建应用。打开 **Bot**，启用 **Message Content Intent** 并复制 bot 令牌。已验证应用需要为此 intent 获得批准。把令牌保存为 `.env` 中的 `DISCORD_BOT_TOKEN`。[Discord 消息内容访问](https://docs.discord.com/developers/events/gateway#message-content-intent)
 2. 在 **Installation** 中配置带 `bot` scope 的 **Guild Install**。打开安装链接把 bot 加入服务器，在所选频道的权限中授予 bot **View Channel** 和 **Read Message History**。在那里 bot 能读到消息的任何人都能在所选 Muse 对话中触发通知。[Discord 安装指南](https://docs.discord.com/developers/resources/application#installation-context) · [频道历史权限](https://docs.discord.com/developers/resources/message#get-channel-messages)

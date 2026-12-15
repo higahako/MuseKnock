@@ -1,73 +1,61 @@
 import assert from 'node:assert/strict'
-import { after, before, test } from 'node:test'
-import { Miniflare, convertV4MiniflareOptions } from 'miniflare'
-import { build } from 'esbuild'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { after, test } from 'node:test'
+import { DeliveryQueue } from '../src/store.ts'
+import { createCircuitBreaker } from '../src/circuit-breaker.ts'
+import { NodeStorage } from '../src/node-storage.ts'
 
-let runtime
-before(async () => {
-  const bundle = await build({
-    stdin: { contents: `
-      import { DeliveryQueue } from './src/store.ts';
-      import { createCircuitBreaker } from './src/circuit-breaker.ts';
-      import { DurableObject } from "cloudflare:workers";
-      export class TestInbox extends DurableObject {
-        async fetch(request) {
-          const [, method, args] = await request.json()
-          if (!this.queue) this.reopen()
-          if (method === "claim" && args.length === 0) args.push(["vm-a"])
-          if (method === "registerSideChat" && args.length === 2) args.push("vm-a")
-          if (method === "setActiveSideChat" && typeof args[0] === "string") {
-            args[0] = this.queue.getSideChat(args[0])
-            if (!args[0]) return Response.json(null)
-          }
-          const target = ["age", "reopen"].includes(method) ? this : this.queue
-          return Response.json(target[method](...args) ?? null)
-        }
-        reopen(route = "device-a", config) {
-          this.queue = new DeliveryQueue(this.ctx.storage, route, createCircuitBreaker(this.ctx.storage, config))
-        }
-        age(milliseconds) {
-          this.ctx.storage.sql.exec(
-            "UPDATE events SET createdAt = createdAt - ?, startedAt = startedAt - ?",
-            milliseconds, milliseconds
-          )
-          this.ctx.storage.sql.exec("UPDATE delivery_retries SET retryAt = retryAt - ?", milliseconds)
-          this.ctx.storage.sql.exec("UPDATE lease_snapshots SET retryAt = retryAt - ?", milliseconds)
-          this.ctx.storage.sql.exec("UPDATE authorizations SET startedAt = startedAt - ?", milliseconds)
-          const hold = this.ctx.storage.kv.get("invalid-breaker-since")
-          if (hold !== undefined) this.ctx.storage.kv.put("invalid-breaker-since", hold - milliseconds)
-        }
-      }
-      export default {
-        async fetch(request, env) {
-          const [name] = await request.clone().json()
-          const inbox = env.INBOX.getByName(name)
-          return inbox.fetch(request)
-        }
-      }
-    `, resolveDir: process.cwd() },
-    bundle: true, format: 'esm', external: ['cloudflare:*'], write: false,
-  })
-  runtime = new Miniflare(
-    convertV4MiniflareOptions({
-      modules: true,
-      compatibilityDate: '2025-09-01',
-      durableObjects: { INBOX: { className: 'TestInbox', useSQLite: true } },
-      script: bundle.outputFiles[0].text,
-    }),
-  )
+// Node harness: each named inbox is a DeliveryQueue over its own
+// NodeStorage database, mirroring the former Durable Object fixture.
+// Calls round-trip through JSON like the old dispatchFetch boundary.
+
+const dirs = []
+after(() => {
+  for (const dir of dirs) rmSync(dir, { recursive: true, force: true })
 })
-after(async () => runtime?.dispose())
+
+const inboxes = new Map()
+function fixture(name) {
+  if (!inboxes.has(name)) {
+    const dir = mkdtempSync(join(tmpdir(), 'museknock-store-'))
+    dirs.push(dir)
+    const storage = new NodeStorage(join(dir, 'test.db'))
+    const state = { storage, queue: null }
+    state.reopen = (route = 'device-a', config) => {
+      state.queue = new DeliveryQueue(
+        storage, route, createCircuitBreaker(storage, config))
+    }
+    state.age = (milliseconds) => {
+      storage.sql.exec(
+        'UPDATE events SET createdAt = createdAt - ?, startedAt = startedAt - ?',
+        milliseconds, milliseconds)
+      storage.sql.exec('UPDATE delivery_retries SET retryAt = retryAt - ?', milliseconds)
+      storage.sql.exec('UPDATE lease_snapshots SET retryAt = retryAt - ?', milliseconds)
+      storage.sql.exec('UPDATE authorizations SET startedAt = startedAt - ?', milliseconds)
+      const hold = storage.kv.get('invalid-breaker-since')
+      if (hold !== undefined) storage.kv.put('invalid-breaker-since', hold - milliseconds)
+    }
+    inboxes.set(name, state)
+  }
+  return inboxes.get(name)
+}
 
 function inbox(name) {
-  return async (method, ...args) => {
-    const response = await runtime.dispatchFetch('http://localhost', {
-      method: 'POST',
-      body: JSON.stringify([name, method, args]),
-    })
-    const body = await response.text()
-    assert.equal(response.status, 200, body)
-    return JSON.parse(body)
+  return async (method, ...rawArgs) => {
+    const args = JSON.parse(JSON.stringify(rawArgs))
+    const state = fixture(name)
+    if (!state.queue) state.reopen()
+    if (method === 'claim' && args.length === 0) args.push(['vm-a'])
+    if (method === 'registerSideChat' && args.length === 2) args.push('vm-a')
+    if (method === 'setActiveSideChat' && typeof args[0] === 'string') {
+      args[0] = state.queue.getSideChat(args[0])
+      if (!args[0]) return null
+    }
+    const target = ['age', 'reopen'].includes(method) ? state : state.queue
+    const result = target[method](...args) ?? null
+    return JSON.parse(JSON.stringify(result))
   }
 }
 

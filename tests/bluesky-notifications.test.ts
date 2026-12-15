@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { serialize } from 'node:v8'
-import { Response as WorkerResponse } from 'miniflare'
+import { Response as WorkerResponse } from './worker.ts'
 import { startConfiguredWorker } from './worker.ts'
 import { connect } from './mcp-client.ts'
 import { CredentialStore } from '../src/credential-store.ts'

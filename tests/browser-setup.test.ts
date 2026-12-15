@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { Response as WorkerResponse } from 'miniflare'
+import { Response as WorkerResponse } from './worker.ts'
 import { blake2b } from 'blakejs'
 import nacl from 'tweetnacl-sealed-box'
 import { encryptWebPassword } from '../src/browser-setup.ts'
@@ -86,7 +86,7 @@ test('a one-use browser link completes password, SMS and gadget mint without exp
   const admin = await connect(new URL('/mcp', worker.url), 'MCP_ADMIN_TOKEN-test')
   t.after(() => admin.close())
   const linkTool = (await admin.listTools()).tools.find(tool => tool.name === 'create_browser_setup_link')
-  assert.deepEqual(Object.keys(linkTool?.inputSchema.properties ?? {}), ['sessionId'])
+  assert.deepEqual(Object.keys(linkTool?.inputSchema.properties ?? {}), ['sessionId', 'account'])
   assert.deepEqual(linkTool?.inputSchema.required, ['sessionId'])
   const issued = await admin.callTool({ name: 'create_browser_setup_link', arguments: { sessionId: 'same-chat' } })
   assert.ok(issued.structuredContent, JSON.stringify(issued))

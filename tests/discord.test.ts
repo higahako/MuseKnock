@@ -221,8 +221,10 @@ test('Discord routing: signature is the final line only', () => {
 test('Discord routing: human allowlist by author ID', () => {
   const owner = { id: '123' }
   const stranger = { id: '456' }
-  // Allowlisted human, unaddressed: everyone.
-  assert.deepEqual(routeDiscordMessage('おはよう', owner, routing),
+  // Allowlisted human, unaddressed: coordinator only (no fan-out).
+  assert.deepEqual(routeDiscordMessage('おはよう', owner, routing), ['muse'])
+  // Explicit "everyone" addressing still reaches every account.
+  assert.deepEqual(routeDiscordMessage('全員へ連絡', owner, routing),
     ['snow', 'sora', 'shot', 'sage', 'muse'])
   // Non-allowlisted human, unaddressed: coordinator only.
   assert.deepEqual(routeDiscordMessage('おはよう', stranger, routing), ['muse'])

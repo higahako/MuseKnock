@@ -9,8 +9,9 @@ export type DiscordRouting = {
   labels: string[]
   botUserId?: string
   // Discord author IDs (snowflakes) of trusted humans, e.g. the owner.
-  // An unaddressed post from one of them reaches every account; an
-  // unaddressed post from any other human goes to the coordinator only.
+  // Kept for configuration compatibility; unaddressed human posts go
+  // to the coordinator only, like any other unaddressed post, so one
+  // message never fans out to every account by default.
   humanAuthorIds?: string[]
 }
 
@@ -65,13 +66,16 @@ export function routeDiscordMessage(
   }
   const fromSharedBot = author.bot === true ||
     (routing.botUserId !== undefined && author.id === routing.botUserId)
+  // Coordinator if present, else the primary (first) account, so a
+  // single-account instance still receives unaddressed posts.
+  const fallback = labels.includes('muse') ? 'muse' : labels[0]
   if (fromSharedBot)
-    return labels.includes('muse') && sender !== 'muse' ? ['muse'] : []
-  // Humans are identified by author ID allowlist, never by username
-  // (display names can change or be impersonated).
-  if ((routing.humanAuthorIds ?? []).includes(author.id))
-    return labels.filter((l) => l !== sender)
-  return labels.includes('muse') && sender !== 'muse' ? ['muse'] : []
+    return fallback && sender !== fallback ? [fallback] : []
+  // Unaddressed human posts go to the coordinator only. Fanning out
+  // to every account made one message arrive once per account and
+  // drew duplicate replies; addressees named in the opening line
+  // (or "全員へ") still reach exactly those accounts.
+  return fallback && sender !== fallback ? [fallback] : []
 }
 type Transport = (url: URL, init: RequestInit) => Promise<Response>
 const snowflake = z.string().regex(/^[1-9]\d{0,19}$/)

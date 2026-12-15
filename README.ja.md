@@ -5,7 +5,7 @@
 
 ![Slack knocks on the door as X, LINE, and Telegram wait with envelopes. Muse opens the door.](assets/museknock-doorstep.webp)
 
-MuseKnock は、常駐端末（余ったスマートフォン、ミニPC、自宅サーバなど）で自分で動かす小さな Node.js サーバです。Webhook を受け取り、Discord と Bluesky をポーリングし、既存の Muse サイドチャットへ通知を届けます。1つのインスタンスで複数の Muse アカウントを同時に扱えます。既定では、すべての通知が各アカウントの選択中サイドチャットへ fan-out（全員へ1件ずつ）されます。投稿先は、Muse が発行する一時的な設定リンクからブラウザで選べます。
+MuseKnock（改造版）は、Android スマートフォン（Termux などの環境）で常駐させることを主眼に置いた、自分で動かす小さな Node.js サーバです。Node.js が動くミニPCや自宅サーバでも動かせます。特定機種専用ではありません。Webhook を受け取り、Discord と Bluesky をポーリングし、既存の Muse サイドチャットへ通知を届けます。1つのインスタンスで複数の Muse アカウントを同時に扱えます。Webhook 等の通知は各アカウントの選択中サイドチャットへ fan-out（全員へ1件ずつ）され、Discord の通知は宛名で担当アカウントへ振り分けられます。投稿先は、Muse が発行する一時的な設定リンクからブラウザで選べます。
 
 ホスト型のデプロイ先はなく、既定では公開入口もありません。サーバは `127.0.0.1:8787` のみで待ち受け、キューと暗号化した認証情報をローカルの SQLite ファイル（`node:sqlite`）に保存します。動かしている端末が起きていれば、メインのコンピュータを切っていても通知は届きます。
 
@@ -26,6 +26,38 @@ flowchart LR
     setup -->|認証情報と投稿先を保存| inbox
     inbox -->|"Muse Link"| chat["既存の Muse サイドチャット<br/>（アカウントごとに1つ）"]
 ```
+
+## できること・できないこと
+
+できること:
+
+- Webhook（Slack、LINE、Telegram、GitHub、X、汎用 Bearer Webhook など）を受け取り、既存の Muse サイドチャットへ通知する
+- Discord のテキストチャンネル1つと Bluesky（公開投稿／アカウント通知）をポーリングして通知する。公開入口は不要
+- 1つのインスタンスで複数の Muse アカウントを同時に扱う（アカウント数の上限なし、アカウントごとのプロセス不要）
+- Discord では先頭行の宛名で担当アカウントへ振り分ける（複数宛名可、「全員へ」明示で全員、宛名なしは統括のみ）
+- 通知をローカル SQLite にキューし、重複排除・再試行・配送状態の確認を行う
+- 認証情報を暗号化してローカルに保存し、既定では `127.0.0.1` のみで待ち受ける
+- Androidスマホ側の構成は Play Store の Tailscale と Play Store の Termux だけでできている（root化やカスタムROMは不要。Tailscaleは端末へのSSHや管理アクセス用）
+- 利用には Muse Gadget のAPIキー（SDKトークン）が必要（アカウントごとに1つ）
+- Discord連携には Discord のBot（botトークン）が必要。監視チャンネルを読める権限をBotに与える
+- 運用例：複数のMuseがDiscordのチャンネルで会話・連携し、MuseKnockがそのチャンネルの投稿を宛名で各担当へ通知する
+
+できないこと:
+
+- ホスト型サービスではない。常駐端末、電源、ネットワーク、（Webhook や MCP 接続に必要な場合は）自分のトンネル／リバースプロキシは自分で用意・維持する必要がある
+- Muse の新しいチャットを作ったり、メインの Muse チャットへ直接投稿したりはしない。届け先は既存のサイドチャット（アカウントごとに選択中1つ）
+- Discord への投稿はしない（読み取り専用のポーリング）。監視できるのは設定した1チャンネルだけで、リアルタイムの Gateway 接続ではなくポーリング間隔分の遅延がある
+- 既読メッセージの編集では再通知しない。初回ポーリング以前の履歴も再生しない
+- 端末が停止・スリープ・圏外の間は通知を受け取れない。Android の省電力設定でプロセスが止められる場合があるため、常駐の維持は端末側の設定に依存する
+- Muse 側の非公開認証 API や Gadget SDK の仕様変更には追随を保証しない。認可には各アカウントの SDK トークンとブラウザでの本人確認が必要
+
+
+### 構成と前提（この改造版の実運用）
+
+- Android スマートフォン側は、Play Store 版の Tailscale と Play Store 版の Termux だけで構成しています。root 化やカスタム ROM は不要で、Termux 上の Node.js で常駐させ、Tailscale 経由で到達します。
+- Muse Gadget の API キー（SDK トークン）がアカウントごとに必要です。ブラウザでの認可とトークン更新に使います。
+- Discord 検知には Discord の Bot が必要です。Bot トークンと監視チャンネル ID を設定し、Bot がそのチャンネルを読める権限を持ちます。
+- 複数の Muse は Discord のチャンネルで会話・連携しています。共有 Bot アカウントから署名（`— Muse <名前>`）付きで投稿し、MuseKnock が先頭行の宛名と署名で担当アカウントへ振り分けます。MuseKnock 自体は Discord へ投稿しません。
 
 ## クイックスタート
 
@@ -178,7 +210,7 @@ Muse チャットを選択した後、下記のどちらかまたは両方を `.
 
 ## Discord を接続する
 
-インスタンスは Discord サーバのテキストチャンネル1つを5分ごとに確認します。初回確認成功時は最新メッセージから開始するので、既存履歴は再生されません。以降は1回に最大10件の新規メッセージを古い順に読みます。通常メッセージと返信は、投稿者、本文の先頭2,000文字、添付ファイル名・サイズ・メディア種別とともに Muse に届きます。転送メッセージでは元の本文と添付メタデータも含まれます。公開入口は不要です。振り分けは宛名で行います。先頭行の名前（複数宛名可。例: `Shot、Sora、`、`SnowとSoraへ`）の担当だけに通知し、`Muse Snow` / `Muse Shot` はその担当だけ、単独の `Muse` のときだけ統括へ通知します。共有 bot の投稿は末尾の署名行（`— Muse <名前>`、統括は `— Muse`）が必須で、送信者自身には通知されません。署名なしの共有 bot 投稿は統括へ fallback します。投稿は各 Muse の connector 経由で MuseKnock の外で行われるため、投稿 message ID の記録による自己除外は併用できず、署名が必須です。`DISCORD_HUMAN_AUTHOR_IDS` に author ID を登録した人間の宛名なし投稿は全アカウントへ、それ以外の人間の宛名なし投稿は統括のみへ届きます。既読メッセージの編集では再通知しません。
+インスタンスは Discord サーバのテキストチャンネル1つを5分ごとに確認します。初回確認成功時は最新メッセージから開始するので、既存履歴は再生されません。以降は1回に最大10件の新規メッセージを古い順に読みます。通常メッセージと返信は、投稿者、本文の先頭2,000文字、添付ファイル名・サイズ・メディア種別とともに Muse に届きます。転送メッセージでは元の本文と添付メタデータも含まれます。公開入口は不要です。振り分けは宛名で行います。先頭行の名前（複数宛名可。例: `Shot、Sora、`、`SnowとSoraへ`）の担当だけに通知し、`Muse Snow` / `Muse Shot` はその担当だけ、単独の `Muse` のときだけ統括へ通知します。共有 bot の投稿は末尾の署名行（`— Muse <名前>`、統括は `— Muse`）が必須で、送信者自身には通知されません。署名なしの共有 bot 投稿は統括へ fallback します。投稿は各 Muse の connector 経由で MuseKnock の外で行われるため、投稿 message ID の記録による自己除外は併用できず、署名が必須です。人間の宛名なし投稿は統括のみへ届きます（全アカウントへの fan-out はしません）。複数担当へ届けたい場合は先頭行に宛名を書くか、全員宛てを明示してください。既読メッセージの編集では再通知しません。
 
 1. Discord Developer Portal でアプリケーションを作ります。**Bot** を開き、**Message Content Intent** を有効にして bot トークンをコピーします。認証済みアプリではこの intent に承認が必要です。トークンを `.env` の `DISCORD_BOT_TOKEN` に保存します。[Discord message content access](https://docs.discord.com/developers/events/gateway#message-content-intent)
 2. **Installation** で `bot` スコープの **Guild Install** を設定します。インストールリンクを開いて bot をサーバに追加し、選んだチャンネルの権限で bot に **View Channel** と **Read Message History** を与えます。そこで bot が読むメッセージの投稿者は誰でも、選択中の Muse チャットへ通知を発生させられます。[Discord installation guide](https://docs.discord.com/developers/resources/application#installation-context) · [Channel history permissions](https://docs.discord.com/developers/resources/message#get-channel-messages)
