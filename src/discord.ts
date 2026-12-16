@@ -2,6 +2,66 @@ import { z } from 'zod'
 import type { BatchResult, Delivery } from './delivery.ts'
 
 export type DiscordCheckpoint = { channelId: string; lastId?: string; retryAt?: number }
+
+// Gamayun call-channel detection (2026-12-16, parity with the Pixel
+// dist build and detect.py): in an allowed channel only, wake the
+// handler on mention / vocative / reply to the bot, plus the
+// form-based 「…w」 score, topic-less review calls, logbo/greeting,
+// reset words, and temporary-instruction markers. Which channels
+// are allowed is configuration (channel allowlist); the management
+// guild is never added there. Reply wording is the handler's job
+// (Gamayun voice, shared logbo ledger with platform=discord).
+export type DiscordCallRouting = {
+  botUserId: string
+  callNames?: string[]
+}
+export type DiscordCallReason =
+  | 'logbo' | 'reset' | 'w-score' | 'review' | 'temp-instruction'
+  | 'mention' | 'vocative' | 'reply'
+export type DiscordCallMessage = {
+  content: string
+  author: { id: string; bot?: boolean }
+  mentions?: { id: string }[]
+  referencedAuthorId?: string
+}
+
+export function classifyDiscordCall(
+  message: DiscordCallMessage,
+  routing: DiscordCallRouting,
+): DiscordCallReason | null {
+  if (!routing.botUserId || message.author.id === routing.botUserId) return null
+  const mentioned = message.mentions?.some((m) => m.id === routing.botUserId) ?? false
+  const replyToBot = message.referencedAuthorId === routing.botUserId
+  const opening = message.content.split('\n', 1)[0].trimStart()
+  const names = routing.callNames?.length ? routing.callNames : ['ガマユン']
+  const called = names.some((name) =>
+    opening.startsWith(name) &&
+    /^(?:さん|くん|ちゃん)?(?:[、,，：:\s！!？?]|$)/.test(opening.slice(name.length)))
+  const afterName = called
+    ? opening.replace(/^[^、,，：:\s！!？?]+[、,，：:\s]*/, '').trim() : ''
+  const addressed = called || mentioned || replyToBot
+  if (addressed &&
+      /ログボ|ログインボーナス|login\s*bonus|おはよう|おはよー|おはよっ|おはよ|おはー|おっはー|おっは|オハヨウ|オハヨー|オハヨ|オッハー|オッハ|こんにちは|こんちは|こんばんは|こんばんわ|(?:^|[\s、。！!？?〜～♪])おは(?:$|[\s、。！!？?〜～♪])/i
+        .test(message.content)) return 'logbo'
+  if (called &&
+      (/全部忘れて(?![たる])|忘れて(?![たる])|(?:元|デフォルト)に戻(?:って(?![たる])|れ)|リセット(?:して|しろ|お願い|！|!|。|\s*$|ね(?:[！!。]|$)|よ(?:[！!。]|$))|初期化(?:して|しろ|お願い|！|!|。|\s*$|ね(?:[！!。]|$)|よ(?:[！!。]|$))/.test(afterName) ||
+       /(?:^|[\s、。,，!！:：])clear(?:\s*(?:して|お願い))?\s*(?:[！!。]|$)/i.test(afterName)))
+    return 'reset'
+  const trimmed = message.content.trim()
+  const wMatch = trimmed.match(/(?:…+|‥+|\.{3,})(?:[぀-ヿ一-鿿ー]{1,6})?[wWｗＷ]$/)
+  if (wMatch && !trimmed.includes('http') &&
+      /[぀-ヿ一-鿿■]/.test(trimmed.slice(0, wMatch.index))) return 'w-score'
+  if (called &&
+      /^(?:(?:最近|今)?(?:どうなの|どうなんだ|どうですか|どう)(?:[？?！!。\s]|ね|よ)*|(?:教えて|まとめて|要約して|レビュー(?:して)?)(?:ください|下さい)?(?:[？?！!。\s]|ね|よ)*|(?:何が起きてる|何があった|何かあった)(?:の)?(?:[？?！!。\s]|ね|よ)*|直近(?:の投稿)?(?:を)?(?:まとめて|教えて|見て|レビューして)(?:[？?！!。\s]|ね|よ)*)$/
+        .test(afterName)) return 'review'
+  if (called &&
+      /として(?:振る舞って(?![たる])|振る舞え|演じて(?![たる])|演じろ|話して|喋って|しゃべって|答えて|返答して|返事して|対応して)|になりきって(?![たる])|になりきれ|の(?:ふり|フリ)をして|(?:身長|体重|年齢|大きさ|サイズ).{0,12}(?:になって(?![たる])|になれ|だよ|です|に設定|設定して|にして)|(?:これから|今から).{0,30}(?:だよ|です|になって(?![たる])|として|して)|(?:口調|語尾|話し方)を.{0,20}にして|.{1,20}になって(?![たる])|.{1,20}になれ(?:[！!。]|$)|の役を(?:やって|演じて)|名前は.{0,20}(?:だよ|です|に変更|にして)/
+        .test(afterName)) return 'temp-instruction'
+  if (mentioned) return 'mention'
+  if (called) return 'vocative'
+  if (replyToBot) return 'reply'
+  return null
+}
 type Enqueue = (
   events: (Pick<Delivery, 'type' | 'text'> & { key: string; account?: string })[],
 ) => Promise<BatchResult>
@@ -95,6 +155,10 @@ const message = messageBody.extend({
   type: z.number().int(),
   author: z.object({ id: snowflake, username: z.string().max(80), bot: z.boolean().optional() }),
   message_reference: z.object({ type: z.number().int().optional() }).optional(),
+  mentions: z.array(z.object({ id: snowflake })).optional(),
+  referenced_message: z.object({
+    author: z.object({ id: snowflake }),
+  }).nullable().optional(),
   message_snapshots: z.array(z.object({ message: messageBody })).optional(),
 })
 
@@ -128,6 +192,7 @@ export async function pollDiscord(
   enqueue: Enqueue,
   fetchPage: Transport = fetch,
   routing?: DiscordRouting,
+  callRouting?: DiscordCallRouting,
 ): Promise<DiscordCheckpoint> {
   if (!snowflake.safeParse(channelId).success || !botToken || /\s/.test(botToken)) {
     throw new Error('Invalid Discord channel or bot token')
@@ -186,6 +251,10 @@ export async function pollDiscord(
     const fresh = history.reverse().filter((m) => BigInt(m.id) > boundary)
     const events = fresh
       .filter((m) => m.type === 0 || m.type === 19)
+      .filter((m) => !callRouting || classifyDiscordCall({
+        content: m.content, author: m.author, mentions: m.mentions,
+        referencedAuthorId: m.referenced_message?.author.id,
+      }, callRouting) !== null)
       .flatMap((m) => {
         const forward = m.message_reference?.type === 1 ? m.message_snapshots?.[0]?.message : undefined
         const event = {

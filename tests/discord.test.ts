@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { pollDiscord, type DiscordCheckpoint } from '../src/discord.ts'
+import { classifyDiscordCall, pollDiscord, type DiscordCheckpoint } from '../src/discord.ts'
 
 const channel = '111000000000000011'
 const token = 'test-discord-bot-token'
@@ -276,4 +276,24 @@ test('Discord routing: dedup keys, watermark after acceptance, edits do not re-n
     history(edited), routing)
   assert.deepEqual(seen, [ids[3]])
   assert.equal(after.lastId, ids[3])
+})
+
+test('Gamayun call detection: logbo/reset/w-score/review/temp/vocative', () => {
+  const routing = { botUserId: '1579176108866146525' }
+  const msg = (content: string) => ({
+    content, author: { id: '111000000000000017' }, mentions: [],
+  })
+  assert.equal(classifyDiscordCall(msg('ガマユン、おはよう'), routing), 'logbo')
+  assert.equal(classifyDiscordCall(msg('おはよう'), routing), null)
+  assert.equal(classifyDiscordCall(msg('ガマユン、ログボ'), routing), 'logbo')
+  assert.equal(classifyDiscordCall(msg('ガマユン、全部忘れて'), routing), 'reset')
+  assert.equal(classifyDiscordCall(msg('ガマユン、リセットして'), routing), 'reset')
+  assert.equal(classifyDiscordCall(msg('そん…発電w'), routing), 'w-score')
+  assert.equal(classifyDiscordCall(msg('すごい…ww'), routing), null)
+  assert.equal(classifyDiscordCall(msg('ガマユン、どうなの？'), routing), 'review')
+  assert.equal(classifyDiscordCall(msg('ガマユン、猫として振る舞って'), routing), 'temp-instruction')
+  assert.equal(classifyDiscordCall(msg('ガマユン、起きてる？'), routing), 'vocative')
+  assert.equal(classifyDiscordCall(msg('ただの雑談'), routing), null)
+  assert.equal(classifyDiscordCall(
+    { content: 'ガマユン、おはよう', author: { id: routing.botUserId } }, routing), null)
 })

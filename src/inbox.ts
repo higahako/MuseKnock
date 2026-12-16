@@ -28,6 +28,10 @@ export type MuseBindings = MuseDeviceBindings & {
   DISCORD_CHANNEL_ID?: string
   DISCORD_BOT_TOKEN?: string
   DISCORD_BOT_USER_ID?: string
+  // Gamayun allowed (call) channels, comma-separated; the management
+  // guild is never listed here. Detection: classifyDiscordCall.
+  DISCORD_CALL_CHANNEL_IDS?: string
+  DISCORD_CALL_CHANNEL_ID?: string
   DISCORD_HUMAN_AUTHOR_IDS?: string
   DISCORD_POLL_INTERVAL_SECONDS?: string
   MUSE_ACCOUNTS?: string
@@ -602,7 +606,8 @@ export class Inbox {
     if (this.env.BLUESKY_IDENTIFIER || this.env.BLUESKY_APP_PASSWORD) {
       polls.push(this.pollAccountNotifications())
     }
-    if (this.env.DISCORD_CHANNEL_ID || this.env.DISCORD_BOT_TOKEN) {
+    if (this.env.DISCORD_CHANNEL_ID || this.env.DISCORD_CALL_CHANNEL_IDS ||
+        this.env.DISCORD_CALL_CHANNEL_ID || this.env.DISCORD_BOT_TOKEN) {
       polls.push(this.pollDiscordChannel())
     }
     for (const outcome of await Promise.allSettled(polls)) {
@@ -612,20 +617,39 @@ export class Inbox {
 
   private async pollDiscordChannel() {
     const { DISCORD_CHANNEL_ID: channel, DISCORD_BOT_TOKEN: token } = this.env
-    if (!channel || !token) throw new Error('Configure DISCORD_CHANNEL_ID and DISCORD_BOT_TOKEN')
-    const previous = await this.ctx.storage.get<DiscordCheckpoint>('discord-channel')
-    const checkpoint = await pollDiscord(
-      channel, token, previous,
-      (events) => this.enqueueBatch('discord', events),
-      fetch,
-      {
-        labels: this.labels,
-        botUserId: this.env.DISCORD_BOT_USER_ID,
-        humanAuthorIds: (this.env.DISCORD_HUMAN_AUTHOR_IDS ?? '')
-          .split(',').map((id) => id.trim()).filter((id) => /^[1-9]\d{0,19}$/.test(id)),
-      },
-    )
-    await this.ctx.storage.put('discord-channel', checkpoint)
+    const callChannels = (this.env.DISCORD_CALL_CHANNEL_IDS ??
+      this.env.DISCORD_CALL_CHANNEL_ID ?? '')
+      .split(',').map((id) => id.trim()).filter((id) => /^[1-9]\d{0,19}$/.test(id))
+    if (!token || (!channel && !callChannels.length)) {
+      throw new Error('Configure DISCORD_BOT_TOKEN and a Discord channel ID')
+    }
+    if (channel) {
+      const previous = await this.ctx.storage.get<DiscordCheckpoint>('discord-channel')
+      const checkpoint = await pollDiscord(
+        channel, token, previous,
+        (events) => this.enqueueBatch('discord', events),
+        fetch,
+        {
+          labels: this.labels,
+          botUserId: this.env.DISCORD_BOT_USER_ID,
+          humanAuthorIds: (this.env.DISCORD_HUMAN_AUTHOR_IDS ?? '')
+            .split(',').map((id) => id.trim()).filter((id) => /^[1-9]\d{0,19}$/.test(id)),
+        },
+      )
+      await this.ctx.storage.put('discord-channel', checkpoint)
+    }
+    for (const callChannel of callChannels) {
+      if (callChannel === channel) continue
+      const key = 'discord-channel:' + callChannel
+      const previous = await this.ctx.storage.get<DiscordCheckpoint>(key)
+      const checkpoint = await pollDiscord(
+        callChannel, token, previous,
+        (events) => this.enqueueBatch('discord', events),
+        fetch, undefined,
+        { botUserId: this.env.DISCORD_BOT_USER_ID ?? '' },
+      )
+      await this.ctx.storage.put(key, checkpoint)
+    }
   }
 
   private async pollAccountNotifications() {
