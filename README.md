@@ -9,7 +9,7 @@ MuseKnock (this fork) is a small Node.js server you run yourself, primarily on a
 
 There is no hosted deployment and no public entrance by default. The server listens on `127.0.0.1:8787` only, stores its queue and encrypted credentials in a local SQLite file (`node:sqlite`), and keeps working while your main computer is off, as long as the device running it stays on.
 
-[Quick start](#quick-start) · [Recipes](docs/recipes/README.md) · [Operations](docs/operations.md)
+[Quick start](#quick-start) · [Recipes](docs/recipes/README.md) · [Operations](docs/operations.md) · [Muse initial setup guide (Japanese)](docs/muse-initial-setup-generic.ja.md)
 
 ```mermaid
 flowchart LR

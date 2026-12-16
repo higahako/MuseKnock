@@ -9,7 +9,7 @@ MuseKnock（改造版）は、Android スマートフォン（Termux などの�
 
 ホスト型のデプロイ先はなく、既定では公開入口もありません。サーバは `127.0.0.1:8787` のみで待ち受け、キューと暗号化した認証情報をローカルの SQLite ファイル（`node:sqlite`）に保存します。動かしている端末が起きていれば、メインのコンピュータを切っていても通知は届きます。
 
-[クイックスタート](#クイックスタート) · [レシピ集](docs/recipes/README.ja.md) · [運用ガイド](docs/operations.ja.md)
+[クイックスタート](#クイックスタート) · [レシピ集](docs/recipes/README.ja.md) · [運用ガイド](docs/operations.ja.md) · [Muse初期設定ガイド（汎用）](docs/muse-initial-setup-generic.ja.md)
 
 ```mermaid
 flowchart LR

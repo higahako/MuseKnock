@@ -9,7 +9,7 @@ MuseKnock（此改造版）是一个由你自己运行的小型 Node.js 服务�
 
 它没有托管部署，默认也没有公开入口。服务器只监听 `127.0.0.1:8787`，队列和加密后的凭据保存在本地 SQLite 文件（`node:sqlite`）中。只要运行它的设备保持开机，即使你的主力电脑关机，通知也能送达。
 
-[快速开始](#快速开始) · [使用案例](docs/recipes/README.zh-CN.md) · [运维指南](docs/operations.zh-CN.md)
+[快速开始](#快速开始) · [使用案例](docs/recipes/README.zh-CN.md) · [运维指南](docs/operations.zh-CN.md) · [Muse 初始设置指南（日文）](docs/muse-initial-setup-generic.ja.md)
 
 ```mermaid
 flowchart LR
