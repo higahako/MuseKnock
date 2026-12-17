@@ -122,10 +122,11 @@ export async function handleMcp(
       'create_settings_link',
       {
         description: 'Issue a ten-minute, one-use link to manage side chats, source pauses and event filters in a browser. Show the link only to the account owner. The user must open the link and submit changes on the page; this tool does not change settings.',
+        inputSchema: { account: z.string().optional().describe('Account label; omit for the primary account.') },
         annotations: { readOnlyHint: false, openWorldHint: false },
       },
-      async () => {
-        const issued = await inbox.createSettingsLink()
+      async ({ account }) => {
+        const issued = await inbox.createSettingsLink(account)
         return result({
           url: new URL('/v1/setup/settings/' + issued.token, request.url).toString(),
           expiresAt: new Date(issued.expiresAt).toISOString(),

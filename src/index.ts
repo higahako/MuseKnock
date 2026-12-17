@@ -161,7 +161,7 @@ settings.get('/', async c => {
   const token = settingsCookie(c.req.raw)
   const session = token && await inbox(c.env).settingsSession(token)
   if (!session) return c.text('Settings session expired', 410)
-  const [chats, sources] = await Promise.all([inbox(c.env).listSideChats(), inbox(c.env).sources()])
+  const [chats, sources] = await Promise.all([inbox(c.env).listSideChats(session.account), inbox(c.env).sources()])
   return c.html(settingsPage(chats, sources, session.expiresAt, setupLanguage(c.req.raw), new URL(c.req.url).origin,
     c.req.query('saved') === '1' ? 'saved' : undefined, undefined, c.req.query('source')))
 })
@@ -175,7 +175,7 @@ settings.post('/', bodyLimit({ maxSize: 4 * 1024 }), async c => {
   if (!session) return c.text('Settings session expired', 410)
   const stub = inbox(c.env)
   const fail = async (notice: 'invalid' | 'noEvents' | 'unavailable', status: 400 | 422, detail?: string) => {
-    const [chats, sources] = await Promise.all([stub.listSideChats(), stub.sources()])
+    const [chats, sources] = await Promise.all([stub.listSideChats(session.account), stub.sources()])
     return c.html(settingsPage(chats, sources, session.expiresAt, setupLanguage(c.req.raw), new URL(c.req.url).origin, notice, detail, one('source')), status)
   }
   const form = new URLSearchParams(await c.req.text())
@@ -188,12 +188,12 @@ settings.post('/', bodyLimit({ maxSize: 4 * 1024 }), async c => {
     const name = settingsName.safeParse(one('name'))
     const chat = one('sessionId')
     if (!name.success || !chat || !sideChatId.test(chat)) return fail('invalid', 400)
-    const result = await stub.registerSideChat(name.data, chat)
+    const result = await stub.registerSideChat(name.data, chat, session.account)
     if ('error' in result) return fail('unavailable', 422, result.error)
   } else if (action === 'select_chat') {
     const name = settingsName.safeParse(one('name'))
     if (!name.success) return fail('invalid', 400)
-    const result = await stub.setActiveSideChat(name.data)
+    const result = await stub.setActiveSideChat(name.data, session.account)
     if ('error' in result) return fail('unavailable', 422, result.error)
   } else if (action === 'pause_source') {
     const source = settingsSource.safeParse(one('source'))

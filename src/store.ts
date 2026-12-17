@@ -28,6 +28,15 @@ const deliveriesPerMinute = 3
 const pendingLifetime = 60 * minute
 const deliveryTimeout = 2 * minute
 const historyLifetime = 7 * 24 * 60 * minute
+// Session-busy (HTTP 429) retries: follow recovery quickly instead of
+// adding up to a minute of fixed backoff on top of the busy period.
+const busyRetryBase = 10_000
+const busyRetryJitter = 3_000
+// Backlog coalescing: only merge events that have already waited this
+// long, so normal single deliveries keep their exact shape.
+const batchMinAge = 90_000
+const batchMaxEvents = 10
+const batchMaxChars = 32_000
 
 const typeFiltered = `json_array_length(types) > 0 AND
   NOT EXISTS (SELECT 1 FROM json_each(types) WHERE value = events.type)`
@@ -120,6 +129,13 @@ export class DeliveryQueue {
         destination TEXT NOT NULL, vmId TEXT NOT NULL, sessionId TEXT NOT NULL, retryAt INTEGER NOT NULL,
         PRIMARY KEY (destination, vmId, sessionId)
       );
+      CREATE TABLE IF NOT EXISTS delivery_attempts (
+        eventId TEXT NOT NULL, destination TEXT NOT NULL, attemptNo INTEGER NOT NULL,
+        startedAt INTEGER, finishedAt INTEGER NOT NULL, outcome TEXT NOT NULL,
+        reason TEXT, retryAt INTEGER
+      );
+      CREATE INDEX IF NOT EXISTS delivery_attempts_event ON delivery_attempts(eventId, attemptNo);
+      CREATE INDEX IF NOT EXISTS delivery_attempts_age ON delivery_attempts(finishedAt);
       CREATE TABLE IF NOT EXISTS lease_snapshots (
         destination TEXT NOT NULL PRIMARY KEY, vmIds TEXT NOT NULL, retryAt INTEGER NOT NULL
       );
@@ -378,9 +394,9 @@ export class DeliveryQueue {
       if (busy || recent >= deliveriesPerMinute) return null
 
       const event = this.sql
-        .exec<Delivery & { sessionId: string; vmId: string }>(
+        .exec<Delivery & { sessionId: string; vmId: string; createdAt: number }>(
           `
-        SELECT id, source, type, text, events.sessionId, events.vmId
+        SELECT id, source, type, text, events.sessionId, events.vmId, events.createdAt
         FROM events ${chatRetry}
         WHERE state = 'queued' AND events.destination = ? AND COALESCE(r.retryAt, 0) <= ?
           AND events.vmId IN (SELECT value FROM json_each(?)) AND NOT ${blockedByRule}
@@ -390,17 +406,47 @@ export class DeliveryQueue {
         )
         .toArray()[0]
       if (!event) return null
+      const { createdAt, ...primary } = event
+      // Coalesce a stale backlog for the same session into one delivery:
+      // each delivered message makes the session busy again, so draining
+      // one-by-one amplifies delay. Dedup/state stay per-event.
+      let batch: Delivery[] | undefined
+      {
+        const siblings = this.sql
+          .exec<Delivery>(
+            `
+          SELECT id, source, type, text
+          FROM events ${chatRetry}
+          WHERE state = 'queued' AND events.destination = ? AND events.sessionId = ?
+            AND events.vmId = ? AND events.id != ? AND COALESCE(r.retryAt, 0) <= ?
+            AND NOT ${blockedByRule}
+          ORDER BY createdAt, events.rowid LIMIT ?
+        `,
+            this.destination, event.sessionId, event.vmId, event.id, now, batchMaxEvents - 1,
+          )
+          .toArray()
+        const merged: Delivery[] = [{ id: primary.id, source: primary.source, type: primary.type, text: primary.text }]
+        let chars = primary.text.length
+        for (const sibling of siblings) {
+          if (chars + sibling.text.length > batchMaxChars) break
+          merged.push(sibling)
+          chars += sibling.text.length
+        }
+        if (merged.length >= 3 || (merged.length > 1 && now - createdAt >= batchMinAge)) batch = merged
+      }
 
       const attempt = crypto.randomUUID()
       const grant = () => {
         this.sql.exec('INSERT INTO authorizations(startedAt, destination) VALUES (?, ?)', now, this.destination)
-        this.sql.exec(
-          "UPDATE events SET state = 'sending', startedAt = ?, attempt = ?, outcome = NULL WHERE id = ?",
-          now,
-          attempt,
-          event.id,
-        )
-        return { ...event, attempt }
+        for (const item of batch ?? [primary]) {
+          this.sql.exec(
+            "UPDATE events SET state = 'sending', startedAt = ?, attempt = ?, outcome = NULL WHERE id = ?",
+            now,
+            attempt,
+            item.id,
+          )
+        }
+        return { ...primary, attempt, ...(batch ? { batch } : {}) }
       }
       return this.breaker ? this.breaker.authorize(event.source, attempt, now, grant) : grant()
     })
@@ -411,9 +457,9 @@ export class DeliveryQueue {
       const now = Date.now()
       this.prune(now)
       const current = this.sql
-        .exec<{ source: string; sessionId: string; vmId: string; destination: string; outcome: Outcome | null; retryState: State }>(
+        .exec<{ source: string; sessionId: string; vmId: string; destination: string; outcome: Outcome | null; retryState: State; startedAt: number | null }>(
           `
-        SELECT source, sessionId, vmId, destination, outcome, CASE
+        SELECT source, sessionId, vmId, destination, outcome, startedAt, CASE
           WHEN reason = 'message_retracted' THEN 'suppressed'
           WHEN createdAt + heldMs <= ? THEN 'expired'
           WHEN ${blockedByRule} THEN 'suppressed'
@@ -427,6 +473,21 @@ export class DeliveryQueue {
         .toArray()[0]
       if (!current) return false
       if (current.outcome !== null) return current.outcome === outcome
+      const retryAt = outcome === 'busy'
+        ? now + busyRetryBase + Math.floor(Math.random() * busyRetryJitter)
+        : outcome === 'not_sent' ? now + minute : null
+      const logAttempt = (effectiveRetryAt: number | null) => {
+        const { count } = this.sql
+          .exec<{ count: number }>('SELECT COUNT(*) AS count FROM delivery_attempts WHERE eventId = ?', id)
+          .one()
+        this.sql.exec(
+          `INSERT INTO delivery_attempts
+             (eventId, destination, attemptNo, startedAt, finishedAt, outcome, reason, retryAt)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+          id, current.destination, count + 1, current.startedAt, now, outcome,
+          outcome === 'busy' ? 'http_429' : outcome, effectiveRetryAt,
+        )
+      }
 
       if (outcome === 'side_chat_missing') {
         const { destination, sessionId, vmId } = current
@@ -443,10 +504,11 @@ export class DeliveryQueue {
           "UPDATE events SET state = 'suppressed', reason = COALESCE(reason, ?), outcome = ?, text = '' WHERE id = ?",
           outcome, outcome, id,
         )
+        logAttempt(null)
         return true
       }
 
-      const state = outcome === 'not_sent' ? current.retryState : outcome
+      const state = outcome === 'not_sent' || outcome === 'busy' ? current.retryState : outcome
       this.sql.exec(
         `
         UPDATE events SET state = ?, outcome = ?, text = CASE WHEN ? = 'queued' THEN text ELSE '' END
@@ -462,11 +524,41 @@ export class DeliveryQueue {
         this.sql.exec(
           `INSERT OR REPLACE INTO delivery_retries (destination, vmId, sessionId, retryAt)
            SELECT destination, vmId, sessionId, ? FROM events WHERE id = ? AND state = 'queued'`,
-          now + minute, id,
+          retryAt, id,
         )
       }
+      logAttempt(state === 'queued' ? retryAt : null)
       return true
     })
+  }
+
+  queueStats() {
+    const now = Date.now()
+    this.prune(now)
+    const row = this.sql
+      .exec<{ queued: number; sending: number; oldestQueuedAt: number | null }>(
+        `SELECT
+           SUM(CASE WHEN state = 'queued' THEN 1 ELSE 0 END) AS queued,
+           SUM(CASE WHEN state = 'sending' THEN 1 ELSE 0 END) AS sending,
+           MIN(CASE WHEN state = 'queued' THEN createdAt END) AS oldestQueuedAt
+         FROM events WHERE destination = ?`,
+        this.destination,
+      )
+      .one()
+    const retry = this.sql
+      .exec<{ nextRetryAt: number | null }>(
+        'SELECT MIN(retryAt) AS nextRetryAt FROM delivery_retries WHERE destination = ? AND retryAt > ?',
+        this.destination, now,
+      )
+      .one()
+    return {
+      destination: this.destination,
+      queued: row.queued ?? 0,
+      sending: row.sending ?? 0,
+      oldestQueuedAt: row.oldestQueuedAt,
+      oldestQueuedAgeMs: row.oldestQueuedAt === null ? null : now - row.oldestQueuedAt,
+      nextRetryAt: retry.nextRetryAt,
+    }
   }
 
   status(id: string): Status | null {
@@ -553,6 +645,7 @@ export class DeliveryQueue {
     this.sql.exec('DELETE FROM lease_snapshots WHERE retryAt <= ?', now)
     this.sql.exec('DELETE FROM delivery_retries WHERE retryAt <= ?', now - pendingLifetime)
     this.sql.exec('DELETE FROM retractions WHERE receivedAt <= ?', now - historyLifetime)
+    this.sql.exec('DELETE FROM delivery_attempts WHERE finishedAt <= ?', now - historyLifetime)
     this.sql.exec(
       "UPDATE events SET state = 'expired', text = '' WHERE state = 'queued' AND createdAt + heldMs <= ?",
       (this.holdSince ?? now) - pendingLifetime,
