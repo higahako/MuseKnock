@@ -34,6 +34,7 @@ function fixture(name) {
       storage.sql.exec('UPDATE delivery_retries SET retryAt = retryAt - ?', milliseconds)
       storage.sql.exec('UPDATE lease_snapshots SET retryAt = retryAt - ?', milliseconds)
       storage.sql.exec('UPDATE authorizations SET startedAt = startedAt - ?', milliseconds)
+      storage.sql.exec('UPDATE delivery_attempts SET finishedAt = finishedAt - ?', milliseconds)
       const hold = storage.kv.get('invalid-breaker-since')
       if (hold !== undefined) storage.kv.put('invalid-breaker-since', hold - milliseconds)
     }
@@ -650,4 +651,30 @@ test('backlog coalescing, busy retry, attempt log and queue stats', async () => 
   for (const id of ids) assert.equal(await call('finish', id, retry.attempt, 'sent'), true)
   for (const id of ids) assert.equal((await call('status', id)).state, 'sent')
   assert.equal((await call('queueStats')).queued, 0)
+})
+
+test('pre-post busy-equivalent refusal escalates on repeat', async () => {
+  const { isBusyEquivalent } = await import('../src/store.ts')
+  assert.equal(isBusyEquivalent('busy', 'busy:control_status_429', 0), true)
+  assert.equal(isBusyEquivalent('not_sent', 'not_sent:control_closed', 0), false)
+  assert.equal(isBusyEquivalent('not_sent', 'not_sent:control_closed', 1), true)
+  assert.equal(isBusyEquivalent('not_sent', 'not_sent:lookup_status_503', 1), true)
+  assert.equal(isBusyEquivalent('not_sent', 'not_sent:unpaired', 5), false)
+  assert.equal(isBusyEquivalent('not_sent', 'not_sent:network', 5), false)
+  assert.equal(isBusyEquivalent('not_sent', 'not_sent:connect_timeout', 5), false)
+
+  const call = await registeredInbox('busy-repeat')
+  const receipt = await call('enqueue', event('busy-repeat'))
+  const first = await call('claim')
+  assert.equal(await call('finish', receipt.id, first.attempt, 'not_sent', 'not_sent:control_closed'), true)
+  // First occurrence keeps the 60s retry.
+  let wake = await call('nextWakeAt')
+  assert.ok(wake > Date.now() + 14_000 && wake <= Date.now() + 61_000, String(wake - Date.now()))
+  await call('age', 61_000)
+  const second = await call('claim')
+  assert.equal(second.id, receipt.id)
+  assert.equal(await call('finish', receipt.id, second.attempt, 'not_sent', 'not_sent:control_closed'), true)
+  // Repeat within 3 minutes escalates to the busy 10s+jitter retry.
+  wake = await call('nextWakeAt')
+  assert.ok(wake > Date.now() && wake <= Date.now() + 14_000, String(wake - Date.now()))
 })

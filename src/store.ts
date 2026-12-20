@@ -37,6 +37,21 @@ const busyRetryJitter = 3_000
 const batchMinAge = 90_000
 const batchMaxEvents = 10
 const batchMaxChars = 32_000
+// Pre-post busy-equivalent refusals (2026-12-18): a 429/409 at any
+// stage arrives as outcome 'busy' from link/chat.ts. Other staged
+// control/lookup refusals (closed/reset/status) while the
+// destination session is busy are indistinguishable from a one-off
+// failure on first occurrence, so the first keeps the 60s retry and
+// a repeat for the same destination within 3 minutes escalates to
+// the busy 10s+jitter retry. Auth/unpaired/missing/timeout/network
+// reasons never escalate.
+const busyRepeatWindowMs = 3 * minute
+export function isBusyEquivalent(outcome: Outcome, reason: string | undefined, repeatCount: number): boolean {
+  if (outcome === 'busy') return true
+  if (outcome !== 'not_sent' || !reason) return false
+  if (/^not_sent:(control|lookup)_(closed|reset|status_\d+)$/.test(reason)) return repeatCount > 0
+  return false
+}
 
 const typeFiltered = `json_array_length(types) > 0 AND
   NOT EXISTS (SELECT 1 FROM json_each(types) WHERE value = events.type)`
@@ -452,7 +467,7 @@ export class DeliveryQueue {
     })
   }
 
-  finish(id: string, attempt: string, outcome: Outcome): boolean {
+  finish(id: string, attempt: string, outcome: Outcome, reason?: string): boolean {
     return this.storage.transactionSync(() => {
       const now = Date.now()
       this.prune(now)
@@ -473,9 +488,26 @@ export class DeliveryQueue {
         .toArray()[0]
       if (!current) return false
       if (current.outcome !== null) return current.outcome === outcome
-      const retryAt = outcome === 'busy'
+      let repeatCount = 0
+      if (outcome === 'not_sent' && reason) {
+        repeatCount = this.sql
+          .exec<{ count: number }>(
+            `SELECT COUNT(*) AS count FROM delivery_attempts
+               WHERE destination = ? AND finishedAt > ? AND finishedAt < ?
+                 AND outcome IN ('not_sent', 'busy')
+                 AND (reason LIKE 'not_sent:control_%'
+                      OR reason LIKE 'not_sent:lookup_%'
+                      OR reason LIKE 'busy:%')`,
+            current.destination, now - busyRepeatWindowMs, now - 5_000,
+          )
+          .one().count
+      }
+      const busyEquivalent = isBusyEquivalent(outcome, reason, repeatCount)
+      const effectiveOutcome: Outcome = busyEquivalent ? 'busy' : outcome
+      const effectiveReason = reason ?? (outcome === 'busy' ? 'busy:post_status_429' : outcome)
+      const retryAt = effectiveOutcome === 'busy'
         ? now + busyRetryBase + Math.floor(Math.random() * busyRetryJitter)
-        : outcome === 'not_sent' ? now + minute : null
+        : effectiveOutcome === 'not_sent' ? now + minute : null
       const logAttempt = (effectiveRetryAt: number | null) => {
         const { count } = this.sql
           .exec<{ count: number }>('SELECT COUNT(*) AS count FROM delivery_attempts WHERE eventId = ?', id)
@@ -484,8 +516,9 @@ export class DeliveryQueue {
           `INSERT INTO delivery_attempts
              (eventId, destination, attemptNo, startedAt, finishedAt, outcome, reason, retryAt)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-          id, current.destination, count + 1, current.startedAt, now, outcome,
-          outcome === 'busy' ? 'http_429' : outcome, effectiveRetryAt,
+          id, current.destination, count + 1, current.startedAt, now, effectiveOutcome,
+          busyEquivalent && outcome !== 'busy' ? effectiveReason + ':busy_repeat' : effectiveReason,
+          effectiveRetryAt,
         )
       }
 
@@ -508,14 +541,14 @@ export class DeliveryQueue {
         return true
       }
 
-      const state = outcome === 'not_sent' || outcome === 'busy' ? current.retryState : outcome
+      const state = effectiveOutcome === 'not_sent' || effectiveOutcome === 'busy' ? current.retryState : effectiveOutcome
       this.sql.exec(
         `
         UPDATE events SET state = ?, outcome = ?, text = CASE WHEN ? = 'queued' THEN text ELSE '' END
         WHERE id = ?
       `,
         state,
-        outcome,
+        effectiveOutcome,
         state,
         id,
       )

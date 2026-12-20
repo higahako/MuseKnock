@@ -1,5 +1,5 @@
 import WebSocketImpl from 'ws'
-import type { Outcome } from '../delivery.ts'
+import type { DeliveryResult, Outcome } from '../delivery.ts'
 import { sideChatId } from '../muse-device.ts'
 import { startNoise } from './noise.ts'
 import {
@@ -109,16 +109,33 @@ function chatExists(status: number | undefined) {
   throw new Error('Side chat lookup failed')
 }
 
+// Delivery result is {outcome, reason}. reason records the failure
+// stage/kind for delivery_attempts (2026-12-18): pre-post refusals
+// while the destination session is busy used to collapse into a
+// generic 'not_sent' with 60s retry, because only a 429 on the post
+// stream was classified 'busy'. A 429/409 at any stage is busy;
+// other pre-post control/lookup refusals keep outcome 'not_sent'
+// with a staged reason and store.ts escalates repeats to busy retry.
+function result(outcome: Outcome, reason?: string): DeliveryResult {
+  return { outcome, reason: reason ?? outcome }
+}
+function statusResult(stage: string, status: number): DeliveryResult {
+  if (status === 429 || status === 409) return result('busy', `busy:${stage}_status_${status}`)
+  return result('not_sent', `not_sent:${stage}_status_${status}`)
+}
+
 export async function sendOverLink(
   socket: WebSocket,
   nodeId: string,
   sessionId: string,
   message: string,
   signal: AbortSignal,
-): Promise<Outcome> {
+): Promise<DeliveryResult> {
   let failure: Outcome = 'not_sent'
+  let stage = 'connect'
   try {
     const { write, read } = await openChannel(socket, signal)
+    stage = 'control'
     const registration = crypto.randomUUID()
     await write(requestEnvelope(controlStream, '/link-control', []))
     await write(
@@ -152,25 +169,25 @@ export async function sendOverLink(
     while (true) {
       const frame = await read()
       if (frame.stream !== controlStream && frame.stream !== awaitingStream) continue
-      if (frame.reset) throw new Error('Muse reset an active Link stream')
+      if (frame.reset) return result(failure, `${failure}:${stage}_reset`)
       if (frame.stream === controlStream) {
-        if (
-          frame.ended ||
-          (frame.status !== undefined && (frame.status < 200 || frame.status >= 300))
-        ) {
-          throw new Error('Muse closed the control stream')
-        }
+        if (frame.status !== undefined && (frame.status < 200 || frame.status >= 300))
+          return statusResult('control', frame.status)
+        if (frame.ended) return result('not_sent', 'not_sent:control_closed')
         for (const reply of messages.push(frame.body)) {
           if (reply.event === 'link.unpaired' || reply.event === 'node.unpaired')
-            throw new Error('Device unpaired')
+            return result('not_sent', 'not_sent:unpaired')
           if (awaitingStream !== controlStream || reply.id !== registration || reply.method !== undefined) continue
           if (reply.error || reply.ok === false)
-            throw new Error('Muse rejected gadget registration')
+            return result('not_sent', 'not_sent:registration_rejected')
           awaitingStream = lookupStream
+          stage = 'lookup'
           await write(subscribeRequest(lookupStream, sessionId))
         }
       } else if (frame.stream === lookupStream) {
-        if (!chatExists(frame.status)) return 'side_chat_missing'
+        if (frame.status === 404) return result('side_chat_missing')
+        if (frame.status === undefined || frame.status < 200 || frame.status >= 300)
+          return statusResult('lookup', frame.status ?? 0)
         if (!frame.ended) await write(cancelEnvelope(lookupStream))
         awaitingStream = postStream
         const headers: [string, string][] = [
@@ -197,11 +214,12 @@ export async function sendOverLink(
         }
         // The socket now has the complete request. Retrying after a lost acknowledgement could post twice.
         failure = 'unknown'
+        stage = 'post'
       } else {
         if (frame.status !== undefined) {
           if (chatStatus !== undefined || frame.status < 100 || frame.status > 599)
             throw new Error('Invalid Muse response status')
-          if (frame.status === 429) return 'busy'
+          if (frame.status === 429 || frame.status === 409) return statusResult('post', frame.status)
           chatStatus = frame.status
         }
         chatBytes += frame.body.length
@@ -209,16 +227,17 @@ export async function sendOverLink(
           throw new Error('Invalid Muse response body')
         acknowledgement += decoder.decode(frame.body, { stream: !frame.ended })
         if (frame.ended) {
-          if (chatStatus < 200 || chatStatus >= 300) return 'unknown'
+          if (chatStatus < 200 || chatStatus >= 300) return result('unknown', `unknown:post_status_${chatStatus}`)
           const reply: unknown = JSON.parse(acknowledgement)
           return reply !== null && typeof reply === 'object' && !Array.isArray(reply)
-            ? 'sent'
-            : 'unknown'
+            ? result('sent')
+            : result('unknown', 'unknown:post_bad_ack')
         }
       }
     }
-  } catch {
-    return failure
+  } catch (error) {
+    const timedOut = signal?.aborted || (error as Error)?.message === 'timeout'
+    return result(failure, `${failure}:${stage}_${timedOut ? 'timeout' : 'failed'}`)
   }
 }
 
@@ -251,14 +270,16 @@ export async function sendSideChat(
   nodeId: string,
   sessionId: string,
   message: string,
-): Promise<Outcome> {
-  if (!nodeId || !sideChatId.test(sessionId)) return 'not_sent'
+): Promise<DeliveryResult> {
+  if (!nodeId || !sideChatId.test(sessionId)) return result('not_sent', 'not_sent:invalid_target')
   try {
     return await withLink(vm, 75_000, (socket, signal) =>
       sendOverLink(socket, nodeId, sessionId, message, signal),
     )
-  } catch {
-    return 'not_sent'
+  } catch (error) {
+    return (error as Error)?.message === 'timeout'
+      ? result('not_sent', 'not_sent:connect_timeout')
+      : result('not_sent', 'not_sent:network')
   }
 }
 
