@@ -497,7 +497,8 @@ export class DeliveryQueue {
                  AND outcome IN ('not_sent', 'busy')
                  AND (reason LIKE 'not_sent:control_%'
                       OR reason LIKE 'not_sent:lookup_%'
-                      OR reason LIKE 'busy:%')`,
+                      OR reason LIKE 'busy:%'
+                      OR reason LIKE 'not_sent:network%')`,
             current.destination, now - busyRepeatWindowMs, now - 5_000,
           )
           .one().count
@@ -505,8 +506,17 @@ export class DeliveryQueue {
       const busyEquivalent = isBusyEquivalent(outcome, reason, repeatCount)
       const effectiveOutcome: Outcome = busyEquivalent ? 'busy' : outcome
       const effectiveReason = reason ?? (outcome === 'busy' ? 'busy:post_status_429' : outcome)
+      // Network refusals at connect stage (2026-12-21): staged
+      // retry 15s -> 30s -> 60s by recent repeat count for the
+      // destination, instead of a flat 60s. A destination that
+      // keeps refusing settles back to 60s, so load does not
+      // grow; a recovering destination is picked up sooner.
+      const networkRetry = outcome === 'not_sent' && reason?.startsWith('not_sent:network')
+      const networkDelay = (repeatCount === 0 ? 15_000 : repeatCount <= 2 ? 30_000 : minute)
+        + Math.floor(Math.random() * busyRetryJitter)
       const retryAt = effectiveOutcome === 'busy'
         ? now + busyRetryBase + Math.floor(Math.random() * busyRetryJitter)
+        : networkRetry ? now + networkDelay
         : effectiveOutcome === 'not_sent' ? now + minute : null
       const logAttempt = (effectiveRetryAt: number | null) => {
         const { count } = this.sql

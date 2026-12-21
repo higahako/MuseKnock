@@ -277,9 +277,24 @@ export async function sendSideChat(
       sendOverLink(socket, nodeId, sessionId, message, signal),
     )
   } catch (error) {
-    return (error as Error)?.message === 'timeout'
-      ? result('not_sent', 'not_sent:connect_timeout')
-      : result('not_sent', 'not_sent:network')
+    if ((error as Error)?.message === 'timeout') {
+      return result('not_sent', 'not_sent:connect_timeout')
+    }
+    // WebSocket upgrade refusals (2026-12-21): record the HTTP
+    // status / error code instead of a generic network reason, so
+    // a busy destination (429/409) is classified busy at connect
+    // stage too and other refusals are distinguishable in
+    // delivery_attempts.
+    const message = String((error as Error)?.message ?? '')
+    const status = message.match(/Unexpected server response:\s*(\d{3})/)?.[1]
+      ?? message.match(/\b(429|409)\b/)?.[1]
+    if (status === '429' || status === '409') {
+      return result('busy', `busy:connect_status_${status}`)
+    }
+    if (status) return result('not_sent', `not_sent:network_status_${status}`)
+    const code = String((error as { code?: unknown })?.code ?? '')
+      .toLowerCase().replace(/[^a-z0-9_]/g, '')
+    return result('not_sent', code ? `not_sent:network_${code}` : 'not_sent:network')
   }
 }
 

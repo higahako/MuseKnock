@@ -678,3 +678,18 @@ test('pre-post busy-equivalent refusal escalates on repeat', async () => {
   wake = await call('nextWakeAt')
   assert.ok(wake > Date.now() && wake <= Date.now() + 14_000, String(wake - Date.now()))
 })
+
+test('network refusal retry is staged 15s then 30s', async () => {
+  const call = await registeredInbox('network-staged')
+  const receipt = await call('enqueue', event('network-staged'))
+  const first = await call('claim')
+  assert.equal(await call('finish', receipt.id, first.attempt, 'not_sent', 'not_sent:network_status_502'), true)
+  let wake = await call('nextWakeAt')
+  assert.ok(wake > Date.now() + 14_000 && wake <= Date.now() + 19_000, String(wake - Date.now()))
+  await call('age', 19_000)
+  const second = await call('claim')
+  assert.equal(second.id, receipt.id)
+  assert.equal(await call('finish', receipt.id, second.attempt, 'not_sent', 'not_sent:network_status_502'), true)
+  wake = await call('nextWakeAt')
+  assert.ok(wake > Date.now() + 29_000 && wake <= Date.now() + 34_000, String(wake - Date.now()))
+})
